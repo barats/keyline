@@ -42,6 +42,9 @@ gen_certs() {
     -keyout "$CERT_DIR/server.key" -out "$CERT_DIR/server.crt" \
     -subj "/CN=localhost" \
     -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" >/dev/null 2>&1
+  # OpenSSL 3/4 writes the key 0600; redis-server inside the container runs
+  # as its own uid and cannot read it, so the server would exit at startup.
+  chmod 644 "$CERT_DIR/server.key"
 }
 
 ensure_network() {
