@@ -64,10 +64,11 @@ func TestLogDirLayout(t *testing.T) {
 	if err != nil {
 		t.Skip("no home dir in this environment")
 	}
-	switch {
-	case strings.HasSuffix(dir, "Library/Logs/keyline"):
-	case strings.HasSuffix(dir, "keyline/logs"):
-	case strings.HasSuffix(dir, ".local/state/keyline"):
+	// filepath.ToSlash makes the suffixes match Windows' backslash paths.
+	switch slashed := filepath.ToSlash(dir); {
+	case strings.HasSuffix(slashed, "Library/Logs/keyline"):
+	case strings.HasSuffix(slashed, "keyline/logs"):
+	case strings.HasSuffix(slashed, ".local/state/keyline"):
 	default:
 		t.Fatalf("unexpected log dir %q", dir)
 	}

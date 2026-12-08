@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -45,8 +46,11 @@ func TestDocumentRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The plaintext fallback may live in this file; it must stay private.
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("profiles.json perms = %o, want 600", perm)
+	// Windows does not expose POSIX modes, so the check is POSIX-only.
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("profiles.json perms = %o, want 600", perm)
+		}
 	}
 
 	out, err := LoadDocument(path)
