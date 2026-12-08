@@ -372,7 +372,9 @@ func TestIntegrationInspectorWindows(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first window: %v", err)
 	}
-	if len(w.Hash) != InspectorWindowSize || !w.HasMore || w.Cursor == 0 {
+	// COUNT is a hint: the window accumulates to at least 500 entries,
+	// with page overshoot depending on the server's scan buckets.
+	if len(w.Hash) < InspectorWindowSize || !w.HasMore || w.Cursor == 0 {
 		t.Fatalf("first window: %d entries more=%v cursor=%d", len(w.Hash), w.HasMore, w.Cursor)
 	}
 	w2, err := s.LoadWindow(ctx, "big:hash", "hash", w.Cursor, 0)
