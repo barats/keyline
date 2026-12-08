@@ -1,0 +1,596 @@
+// Package ui holds Keyline's view code and the app model (signals and the
+// actions behind them). It never imports go-redis; every Redis call goes
+// through internal/redisdb (ADR 0003). Milestone 1 keeps the views in one
+// package; browser/, inspector/ and console/ arrive with their milestones.
+package ui
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"reflect"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/barats/keyline/internal/redisdb"
+	"github.com/barats/keyline/internal/store"
+	"github.com/egoist/mygo/ui"
+)
+
+// ConnState is what a profile's sidebar dot and row show.
+type ConnState struct {
+	Status  redisdb.Status
+	Message string
+}
+
+// TestState is the connection editor's Test Connection result.
+type TestState struct {
+	Running bool
+	OK      bool
+	Message string
+}
+
+// Config builds a State. Tests inject a temp profiles path and a fake
+// secret store.
+type Config struct {
+	// ProfilesPath is where profiles.json lives.
+	ProfilesPath string
+	// Secrets is the secret service (ADR 0002).
+	Secrets *store.Secrets
+	// Logger receives connection events; nil disables logging.
+	Logger redisdb.Logger
+	// Root is the app's root context; closing it cancels connects.
+	Root context.Context
+}
+
+// State is the app's model: the signals the views read and the actions the
+// handlers call. Public action methods are the UI's only entry points; they
+// run on the main thread (view handlers) and marshal goroutine results back
+// through the window context.
+type State struct {
+	cfg    Config
+	doc    *store.Document
+	root   context.Context
+	logger redisdb.Logger
+
+	// ctx is the window context, captured by the root view for Post.
+	ctx *ui.Context
+
+	// mu guards sessions, which goroutines touch too.
+	mu       sync.Mutex
+	sessions map[string]*redisdb.Session
+
+	// Sidebar signals.
+	profiles   *ui.Signal[[]store.Profile]
+	selectedID *ui.Signal[string]
+	connStates *ui.Signal[map[string]ConnState]
+
+	// Connection editor signals.
+	editorOpen  *ui.Signal[bool]
+	editingID   *ui.Signal[string] // "" = a new connection
+	editorError *ui.Signal[string]
+	testState   *ui.Signal[TestState]
+	draftURI    *ui.Signal[string]
+	draftName   *ui.Signal[string]
+	draftAddr   *ui.Signal[string]
+	draftUser   *ui.Signal[string]
+	draftPass   *ui.Signal[string]
+	draftDB     *ui.Signal[string]
+	draftMode   *ui.Signal[string]
+	draftTLS    *ui.Signal[bool]
+	draftSNI    *ui.Signal[string]
+	draftNoTLSV *ui.Signal[bool]
+}
+
+// NewState loads profiles.json and returns the model.
+func NewState(cfg Config) (*State, error) {
+	doc, err := store.LoadDocument(cfg.ProfilesPath)
+	if err != nil {
+		return nil, err
+	}
+	root := cfg.Root
+	if root == nil {
+		root = context.Background()
+	}
+	st := &State{
+		cfg:      cfg,
+		doc:      doc,
+		root:     root,
+		logger:   cfg.Logger,
+		sessions: map[string]*redisdb.Session{},
+	}
+	equal := func(a, b []store.Profile) bool {
+		if len(a) != len(b) {
+			return false
+		}
+		for i := range a {
+			if !reflect.DeepEqual(a[i], b[i]) {
+				return false
+			}
+		}
+		return true
+	}
+	st.profiles = ui.NewSignalFunc(append([]store.Profile(nil), doc.Profiles...), equal)
+	st.selectedID = ui.NewSignal("")
+	mapEqual := func(a, b map[string]ConnState) bool {
+		if len(a) != len(b) {
+			return false
+		}
+		for k, v := range a {
+			if b[k] != v {
+				return false
+			}
+		}
+		return true
+	}
+	st.connStates = ui.NewSignalFunc(map[string]ConnState{}, mapEqual)
+
+	st.editorOpen = ui.NewSignal(false)
+	st.editingID = ui.NewSignal("")
+	st.editorError = ui.NewSignal("")
+	st.testState = ui.NewSignal(TestState{})
+	st.draftURI = ui.NewSignal("")
+	st.draftName = ui.NewSignal("")
+	st.draftAddr = ui.NewSignal("")
+	st.draftUser = ui.NewSignal("")
+	st.draftPass = ui.NewSignal("")
+	st.draftDB = ui.NewSignal("0")
+	st.draftMode = ui.NewSignal(store.ModeDirect)
+	st.draftTLS = ui.NewSignal(false)
+	st.draftSNI = ui.NewSignal("")
+	st.draftNoTLSV = ui.NewSignal(false)
+	return st, nil
+}
+
+// Post marshals fn onto the window's main thread. Before the window exists
+// (tests driving State directly) it runs fn synchronously.
+func (s *State) Post(fn func()) {
+	if s.ctx != nil {
+		s.ctx.Post(fn)
+		return
+	}
+	fn()
+}
+
+func (s *State) logf(format string, args ...any) {
+	if s.logger != nil {
+		s.logger.Logf(format, args...)
+	}
+}
+
+// Profiles returns the profiles signal for the sidebar list.
+func (s *State) Profiles() *ui.Signal[[]store.Profile] { return s.profiles }
+
+// SelectedID returns the selected profile's id signal.
+func (s *State) SelectedID() *ui.Signal[string] { return s.selectedID }
+
+// ConnStates returns the per-profile connection state signal.
+func (s *State) ConnStates() *ui.Signal[map[string]ConnState] { return s.connStates }
+
+// ConnState reports one profile's connection state. It reads with Get so
+// bindings made during view building subscribe to changes.
+func (s *State) ConnState(id string) ConnState {
+	return s.connStates.Get()[id]
+}
+
+func (s *State) setConnState(id string, cs ConnState) {
+	next := map[string]ConnState{}
+	for k, v := range s.connStates.Peek() {
+		next[k] = v
+	}
+	next[id] = cs
+	s.connStates.Set(next)
+}
+
+// refresh pushes the document into the profiles signal and persists it.
+func (s *State) refresh() error {
+	s.profiles.Set(append([]store.Profile(nil), s.doc.Profiles...))
+	return store.SaveDocument(s.cfg.ProfilesPath, s.doc)
+}
+
+// profile finds the profile for id.
+func (s *State) profile(id string) (store.Profile, bool) {
+	return s.doc.Profile(id)
+}
+
+// --- actions -----------------------------------------------------------
+
+// NewConnection opens the editor with an empty draft.
+func (s *State) NewConnection() {
+	s.editingID.Set("")
+	s.setDraft(store.Profile{})
+	s.editorError.Set("")
+	s.testState.Set(TestState{})
+	s.editorOpen.Set(true)
+}
+
+// EditProfile opens the editor for an existing profile. The password field
+// starts empty; saving without one keeps the stored secret.
+func (s *State) EditProfile(id string) {
+	p, ok := s.profile(id)
+	if !ok {
+		return
+	}
+	s.editingID.Set(id)
+	s.setDraft(p)
+	s.editorError.Set("")
+	s.testState.Set(TestState{})
+	s.editorOpen.Set(true)
+}
+
+// CancelEditor closes the editor without saving.
+func (s *State) CancelEditor() { s.editorOpen.Set(false) }
+
+func (s *State) setDraft(p store.Profile) {
+	s.draftURI.Set("")
+	s.draftName.Set(p.Name)
+	if len(p.Addrs) > 0 {
+		s.draftAddr.Set(p.Addrs[0])
+	} else {
+		s.draftAddr.Set("")
+	}
+	s.draftUser.Set(p.Username)
+	s.draftPass.Set("")
+	s.draftDB.Set(strconv.Itoa(p.DB))
+	s.draftMode.Set(p.Mode)
+	if p.Mode == "" {
+		s.draftMode.Set(store.ModeDirect)
+	}
+	s.draftTLS.Set(p.TLS.Enabled)
+	s.draftSNI.Set(p.TLS.ServerName)
+	s.draftNoTLSV.Set(p.TLS.InsecureSkipVerify)
+}
+
+// SelectProfile selects a profile row.
+func (s *State) SelectProfile(id string) { s.selectedID.Set(id) }
+
+// ConnectProfile selects the profile and opens a session when none is
+// running. Failures surface as the row's last error, stored on the profile.
+func (s *State) ConnectProfile(id string) {
+	s.selectedID.Set(id)
+	s.mu.Lock()
+	_, open := s.sessions[id]
+	s.mu.Unlock()
+	if open {
+		return
+	}
+	p, ok := s.profile(id)
+	if !ok {
+		return
+	}
+	password, err := s.secrets().ResolvePassword(p)
+	if err != nil {
+		msg := describeSecretError(err)
+		s.setConnState(id, ConnState{Status: redisdb.StatusError, Message: msg})
+		s.markFailed(id, msg)
+		return
+	}
+
+	s.logf("connecting to %s (%s)", firstAddr(p), p.Name)
+	sess := redisdb.NewSession(p, func(status redisdb.Status, msg string) {
+		s.Post(func() { s.setConnState(id, ConnState{Status: status, Message: msg}) })
+	})
+	s.mu.Lock()
+	s.sessions[id] = sess
+	s.mu.Unlock()
+	s.setConnState(id, ConnState{Status: redisdb.StatusConnecting})
+
+	go func() {
+		err := sess.Connect(sess.Context(), password)
+		s.Post(func() {
+			if err == nil {
+				s.logf("connected to %s (%s)", firstAddr(p), p.Name)
+				s.markConnected(id)
+			} else {
+				s.logf("connection to %s failed: %v", firstAddr(p), err)
+				s.setConnState(id, ConnState{Status: redisdb.StatusError, Message: err.Error()})
+				s.markFailed(id, err.Error())
+			}
+		})
+	}()
+}
+
+// DisconnectProfile closes the profile's session.
+func (s *State) DisconnectProfile(id string) {
+	s.mu.Lock()
+	sess := s.sessions[id]
+	delete(s.sessions, id)
+	s.mu.Unlock()
+	if sess == nil {
+		return
+	}
+	s.logf("disconnecting from profile %s", id)
+	sess.Close()
+	s.setConnState(id, ConnState{Status: redisdb.StatusDisconnected})
+}
+
+// DisconnectSelected closes the selected profile's session.
+func (s *State) DisconnectSelected() { s.DisconnectProfile(s.selectedID.Get()) }
+
+func (s *State) secrets() *store.Secrets { return s.cfg.Secrets }
+
+func (s *State) markConnected(id string) {
+	p, ok := s.profile(id)
+	if !ok {
+		return
+	}
+	p.LastConnectedAt = store.Now()
+	p.LastError = ""
+	s.doc.Upsert(p)
+	if err := s.refresh(); err != nil {
+		s.logf("saving profiles.json failed: %v", err)
+	}
+}
+
+func (s *State) markFailed(id string, msg string) {
+	p, ok := s.profile(id)
+	if !ok {
+		return
+	}
+	p.LastError = msg
+	s.doc.Upsert(p)
+	if err := s.refresh(); err != nil {
+		s.logf("saving profiles.json failed: %v", err)
+	}
+}
+
+// ImportURI fills the draft from a pasted redis:// or rediss:// URI
+// (Tech_Design §3): scheme → TLS, path → db.
+func (s *State) ImportURI() {
+	raw := strings.TrimSpace(s.draftURI.Get())
+	if raw == "" {
+		return
+	}
+	u, err := store.ParseRedisURI(raw)
+	if err != nil {
+		s.editorError.Set(err.Error())
+		return
+	}
+	s.draftAddr.Set(u.Addr)
+	s.draftTLS.Set(u.TLS)
+	if u.Username != "" {
+		s.draftUser.Set(u.Username)
+	}
+	if u.Password != "" {
+		s.draftPass.Set(u.Password)
+	}
+	if u.HasDB {
+		s.draftDB.Set(strconv.Itoa(u.DB))
+	}
+	s.draftURI.Set("")
+	s.editorError.Set("")
+}
+
+// TestConnection dials the draft as it would be saved, without touching
+// the stored profile.
+func (s *State) TestConnection() {
+	if s.testState.Get().Running {
+		return
+	}
+	p, msg, ok := s.draftAsProfile()
+	if !ok {
+		s.editorError.Set(msg)
+		return
+	}
+	password := s.draftPass.Get()
+	if password == "" {
+		if id := s.editingID.Get(); id != "" {
+			if existing, found := s.profile(id); found {
+				if stored, err := s.secrets().ResolvePassword(existing); err == nil {
+					password = stored
+				}
+			}
+		}
+	}
+	s.editorError.Set("")
+	s.testState.Set(TestState{Running: true})
+	s.logf("testing connection to %s", firstAddr(p))
+	go func() {
+		err := redisdb.TestConnection(context.Background(), p, password)
+		s.Post(func() {
+			if err != nil {
+				s.testState.Set(TestState{OK: false, Message: err.Error()})
+			} else {
+				s.testState.Set(TestState{OK: true, Message: "Connected."})
+			}
+		})
+	}()
+}
+
+// SaveConnection validates the draft, stores the password per ADR 0002,
+// persists the profile, and closes the editor.
+func (s *State) SaveConnection() {
+	p, msg, ok := s.draftAsProfile()
+	if !ok {
+		s.editorError.Set(msg)
+		return
+	}
+
+	// Secrets (ADR 0002): an empty password clears the stored secret; a
+	// filled one goes to the OS store, or into the profile when the OS
+	// store is unavailable and the settings allow the fallback.
+	oldRef := ""
+	editing := false
+	if id := s.editingID.Get(); id != "" {
+		if existing, found := s.profile(id); found {
+			editing = true
+			oldRef = existing.SecretRef
+			p.ID = existing.ID
+			p.CreatedAt = existing.CreatedAt
+		}
+	}
+	if p.ID == "" {
+		p.ID = store.NewID()
+		p.CreatedAt = store.Now()
+	}
+
+	password := s.draftPass.Get()
+	switch password {
+	case "":
+		if err := s.secrets().DeleteRef(oldRef); err != nil {
+			s.logf("clearing the old secret failed: %v", err)
+		}
+		p.SecretRef = ""
+		p.Password = ""
+	default:
+		ref, plaintext, err := s.secrets().Put(p.ID, password)
+		if err != nil {
+			s.editorError.Set(err.Error())
+			return
+		}
+		p.SecretRef = ref
+		if plaintext {
+			p.Password = password
+			s.logf("OS secret store unavailable for %s; password kept in profiles.json", p.Name)
+		} else {
+			p.Password = ""
+		}
+		// The old OS-store ref pointed at the same id, so Put replaced
+		// it; a leftover file-fallback secret is cleared below.
+	}
+
+	if oldRef != "" && strings.HasPrefix(oldRef, store.SecretRefFile) && p.SecretRef != oldRef {
+		p.Password = "" // moved out of the file fallback
+	}
+
+	s.doc.Upsert(p)
+	if err := s.refresh(); err != nil {
+		s.editorError.Set(err.Error())
+		return
+	}
+	s.logf("saved profile %s (%s)", p.Name, firstAddr(p))
+	s.editorOpen.Set(false)
+	s.selectedID.Set(p.ID)
+	if editing && p.LastError != "" {
+		// The address may have changed; the stale error is cleared and
+		// the next connect re-reports.
+		p.LastError = ""
+		s.doc.Upsert(p)
+		_ = s.refresh()
+	}
+}
+
+// DeleteProfile removes a profile after a destructive-button confirm
+// (ADR 0005); it closes any session and deletes the stored secret.
+func (s *State) DeleteProfile(id string, confirm func() bool) {
+	p, ok := s.profile(id)
+	if !ok {
+		return
+	}
+	if confirm != nil && !confirm() {
+		return
+	}
+	s.DisconnectProfile(id)
+	if err := s.secrets().DeleteRef(p.SecretRef); err != nil {
+		s.logf("deleting the stored secret failed: %v", err)
+	}
+	if err := s.doc.Remove(id); err != nil {
+		return
+	}
+	if err := s.refresh(); err != nil {
+		s.logf("saving profiles.json failed: %v", err)
+	}
+	if s.selectedID.Get() == id {
+		s.selectedID.Set("")
+	}
+	if s.editingID.Get() == id {
+		s.editorOpen.Set(false)
+	}
+	s.logf("deleted profile %s", p.Name)
+}
+
+// Shutdown cancels every open session; the app calls it on quit.
+func (s *State) Shutdown() {
+	s.mu.Lock()
+	sessions := s.sessions
+	s.sessions = map[string]*redisdb.Session{}
+	s.mu.Unlock()
+	for _, sess := range sessions {
+		sess.Close()
+	}
+}
+
+// draftAsProfile validates the editor draft and builds the profile fields
+// for save and test. It returns an error message when a required field is
+// missing or malformed.
+func (s *State) draftAsProfile() (p store.Profile, msg string, ok bool) {
+	name := strings.TrimSpace(s.draftName.Get())
+	if name == "" {
+		return p, "Name is required", false
+	}
+	addr, err := normalizeAddr(s.draftAddr.Get())
+	if err != nil {
+		return p, err.Error(), false
+	}
+	mode := s.draftMode.Get()
+	if mode != store.ModeDirect {
+		return p, "Only direct connections are supported in 0.1 — Sentinel and Cluster arrive in 0.2", false
+	}
+	db, err := parseDB(s.draftDB.Get())
+	if err != nil {
+		return p, err.Error(), false
+	}
+	p.Name = name
+	p.Mode = mode
+	p.Addrs = []string{addr}
+	p.Username = strings.TrimSpace(s.draftUser.Get())
+	p.DB = db
+	p.TLS = store.TLS{
+		Enabled:            s.draftTLS.Get(),
+		ServerName:         strings.TrimSpace(s.draftSNI.Get()),
+		InsecureSkipVerify: s.draftNoTLSV.Get(),
+	}
+	return p, "", true
+}
+
+// normalizeAddr accepts host[:port], defaulting the port to 6379.
+func normalizeAddr(raw string) (string, error) {
+	addr := strings.TrimSpace(raw)
+	if addr == "" {
+		return "", fmt.Errorf("address is required — host:port")
+	}
+	if strings.ContainsAny(addr, " \t") {
+		return "", fmt.Errorf("address must be a single host:port")
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		// No port given — keep the whole string as host.
+		return addr + ":6379", nil
+	}
+	if host == "" {
+		return "", fmt.Errorf("address needs a host before the port")
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 1 || n > 65535 {
+		return "", fmt.Errorf("port must be a number from 1 to 65535")
+	}
+	return addr, nil
+}
+
+func parseDB(raw string) (int, error) {
+	db := strings.TrimSpace(raw)
+	if db == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(db)
+	if err != nil || n < 0 || n > 15 {
+		return 0, fmt.Errorf("database must be a number from 0 to 15")
+	}
+	return n, nil
+}
+
+func firstAddr(p store.Profile) string {
+	if len(p.Addrs) > 0 {
+		return p.Addrs[0]
+	}
+	return "(no address)"
+}
+
+// describeSecretError renders secret-store failures for the sidebar.
+func describeSecretError(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}

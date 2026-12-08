@@ -1,0 +1,8 @@
+# Anchored so cmd/keyline/ (the entry point) stays tracked; only the
+# built binary at the repo root is ignored.
+/keyline
+/keyline.exe
+*.test
+coverage.out
+.DS_Store
+.certs/

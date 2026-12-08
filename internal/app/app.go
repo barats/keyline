@@ -1,0 +1,111 @@
+// Package app is Keyline's shell: it owns the data paths, the support
+// log and the window, and hands the services to the ui model
+// (Tech_Design §2).
+package app
+
+import (
+	"fmt"
+	"os"
+
+	"github.com/barats/keyline/internal/store"
+	"github.com/barats/keyline/internal/ui"
+	"github.com/egoist/mygo"
+	mui "github.com/egoist/mygo/ui"
+)
+
+// App wires the services together for main.
+type App struct {
+	state *ui.State
+	log   *Log
+}
+
+// New resolves paths, loads stores and builds the model. A malformed
+// profiles.json is moved aside so the app starts with a clean slate
+// instead of dying on launch; the incident lands in the log.
+func New() (*App, error) {
+	log := NewLog()
+
+	profilesPath, err := store.DefaultPath()
+	if err != nil {
+		return nil, fmt.Errorf("resolve profiles path: %w", err)
+	}
+	settingsPath, err := store.DefaultSettingsPath()
+	if err != nil {
+		return nil, fmt.Errorf("resolve settings path: %w", err)
+	}
+
+	if err := recoverCorruptProfiles(profilesPath, log); err != nil {
+		return nil, err
+	}
+	doc, err := store.LoadDocument(profilesPath)
+	if err != nil {
+		return nil, err
+	}
+	if settings, err := store.LoadSettings(settingsPath); err != nil {
+		// Bad settings only cost the overrides; the defaults stand.
+		log.Logf("settings.json is unreadable (%v); using defaults", err)
+	} else {
+		_ = settings
+	}
+
+	secrets := store.DefaultSecrets(func() bool {
+		s, err := store.LoadSettings(settingsPath)
+		if err != nil {
+			return false
+		}
+		return s.ForbidPlaintextSecrets
+	})
+
+	state, err := ui.NewState(ui.Config{
+		ProfilesPath: profilesPath,
+		Secrets:      secrets,
+		Logger:       log,
+	})
+	if err != nil {
+		return nil, err
+	}
+	log.Logf("Keyline starting; %d saved profile(s), data in %s", len(doc.Profiles), profilesPath)
+	return &App{state: state, log: log}, nil
+}
+
+// recoverCorruptProfiles moves a malformed profiles.json aside so the app
+// starts with a clean slate; the user's file is preserved for inspection.
+func recoverCorruptProfiles(profilesPath string, log *Log) error {
+	_, statErr := os.Stat(profilesPath)
+	if statErr != nil {
+		return nil // no file, nothing to recover
+	}
+	if _, err := store.LoadDocument(profilesPath); err == nil {
+		return nil
+	}
+	aside := profilesPath + ".corrupt"
+	log.Logf("profiles.json is malformed; moving it to %s and starting fresh", aside)
+	_ = os.Remove(aside) // keep only one generation
+	if err := os.Rename(profilesPath, aside); err != nil {
+		return fmt.Errorf("cannot move malformed profiles.json aside: %w", err)
+	}
+	return nil
+}
+
+// Run sets the app identity, opens the main window and blocks in the
+// native event loop.
+func (a *App) Run() error {
+	mygo.App.SetName("Keyline")
+	mygo.App.WhenReady(func() {
+		mygo.NewWindow(mygo.WindowOptions{
+			Title:     "Keyline",
+			Width:     1080,
+			Height:    680,
+			MinWidth:  720,
+			MinHeight: 480,
+			Content:   mui.View(func() { ui.Root(a.state) }),
+		})
+	})
+	return mygo.App.Run()
+}
+
+// Shutdown cancels open sessions and closes the log; call after Run returns.
+func (a *App) Shutdown() {
+	a.state.Shutdown()
+	a.log.Close()
+}
