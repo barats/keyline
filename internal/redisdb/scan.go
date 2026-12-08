@@ -408,7 +408,18 @@ func (sc *Scanner) prefetch(targets []int, gen uint64) {
 		pipe := client.Pipeline()
 		cmds := make([]metaCmd, len(group))
 		sc.mu.Lock()
+		if sc.closed || sc.prefetchGen != gen {
+			// A restart superseded this prefetch mid-flight; drop it.
+			sc.mu.Unlock()
+			return
+		}
 		for i, idx := range group {
+			if idx >= len(sc.rows) {
+				// The rows shrank between the target scan and this read
+				// (a restart cleared them); the gen check after the exec
+				// drops the results.
+				continue
+			}
 			name := sc.rows[idx].Name
 			cmds[i].typ = pipe.Type(ctx, name)
 			cmds[i].pttl = pipe.PTTL(ctx, name)
@@ -427,6 +438,9 @@ func (sc *Scanner) prefetch(targets []int, gen uint64) {
 			return
 		}
 		for i, idx := range group {
+			if idx >= len(sc.rows) {
+				continue
+			}
 			row := sc.rows[idx]
 			if t, err := cmds[i].typ.Result(); err == nil && t != "" && t != "none" {
 				row.Type = t

@@ -35,7 +35,20 @@ func connectedPane(st *State) {
 	connected := func() bool {
 		return st.ConnState(st.selectedID.Get()).Status == redisdb.StatusConnected
 	}
-	ui.Show(connected, func() { browserView(st) }, func() { connectionStatus(st) })
+	ui.Show(connected, func() { browserPane(st) }, func() { connectionStatus(st) })
+}
+
+// browserPane is the browser alone, or beside the inspector in a split
+// once a key is open (Tech_Design §8: the content pane's two regions).
+func browserPane(st *State) {
+	open := func() bool {
+		return st.inspectorKey.Get() != "" || st.inspectorCreate.Get()
+	}
+	ui.Show(open, func() {
+		ui.Split(st.splitWidth, func() { browserView(st) }, func() { inspectorPane(st) }).
+			Limits(ui.SplitLimits{FirstMin: 280, FirstMax: 760}).
+			Style(s.Of(s.Width(s.Fill), s.Height(s.Fill)))
+	}, func() { browserView(st) })
 }
 
 // connectionStatus is the pre-browser state of a selected profile:

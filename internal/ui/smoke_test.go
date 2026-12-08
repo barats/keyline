@@ -370,6 +370,26 @@ func TestRootContextCancelsConnect(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
+
+	// ConnectProfile's goroutine posts the failure to the state's
+	// signals once the dial aborts; with no window in this test the
+	// post runs inline on that goroutine, and touching the reactive
+	// globals races the next test's engine mount. The post persists the
+	// failure to profiles.json, so waiting on a non-empty last_error
+	// waits on the goroutine itself.
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		data, err := os.ReadFile(path)
+		// MarshalIndent writes "key": value, hence the space.
+		if err == nil && strings.Contains(string(data), `"last_error": "`) &&
+			!strings.Contains(string(data), `"last_error": ""`) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the failed connect never persisted its error: %s", data)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 func connectTestProfile(t *testing.T, st *State, tr *ui.Tester, p store.Profile) {

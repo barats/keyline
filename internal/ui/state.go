@@ -13,10 +13,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/barats/keyline/internal/redisdb"
 	"github.com/barats/keyline/internal/store"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 )
 
 // ConnState is what a profile's sidebar dot and row show.
@@ -67,6 +69,17 @@ type State struct {
 	sessions map[string]*redisdb.Session
 	scanners map[string]*redisdb.Scanner
 
+	// Inspector load bookkeeping. inspectorGen bumps on every open and
+	// close so a late goroutine's Post drops; writes happen on the main
+	// thread, and goroutines check it atomically. loadCancel cancels the
+	// open key's in-flight load (main-thread only). ttlStop ends the
+	// countdown ticker. stringEditor backs the string view
+	// (inspector_state.go).
+	inspectorGen atomic.Uint64
+	loadCancel   context.CancelFunc
+	ttlStop      chan struct{}
+	stringEditor *editor.State
+
 	// Sidebar signals.
 	profiles   *ui.Signal[[]store.Profile]
 	selectedID *ui.Signal[string]
@@ -81,6 +94,39 @@ type State struct {
 	browserErr      *ui.Signal[string]
 	browserSelected *ui.Signal[string]
 	browserRebind   *ui.Signal[bool] // a db switch is in flight
+
+	// Inspector signals (Tech_Design §6); initInspectorSignals makes
+	// them, and inspector_state.go owns the actions behind them.
+	inspectorKey     *ui.Signal[string]
+	inspectorType    *ui.Signal[string]
+	inspectorLoading *ui.Signal[bool]
+	inspectorMeta    *ui.Signal[redisdb.ValueMeta]
+	inspectorWin     *ui.Signal[redisdb.ValueWindow]
+	inspectorErr     *ui.Signal[string]
+	inspectorOpErr   *ui.Signal[string]
+	inspectorSaving  *ui.Signal[bool]
+	inspectorSel     *ui.Signal[string]
+	inspectorCreate  *ui.Signal[bool]
+	createType       *ui.Signal[string]
+	createName       *ui.Signal[string]
+	createErr        *ui.Signal[string]
+	renameOpen       *ui.Signal[bool]
+	renameDraft      *ui.Signal[string]
+	ttlEditOpen      *ui.Signal[bool]
+	ttlDraft         *ui.Signal[string]
+	ttlLeft          *ui.Signal[string]
+	stringMode       *ui.Signal[string]
+	stringNote       *ui.Signal[string]
+	hashSort         *ui.Signal[ui.SortOrder]
+	zsetSort         *ui.Signal[ui.SortOrder]
+	hashRows         *ui.Signal[[]redisdb.HashEntry]
+	listRows         *ui.Signal[[]redisdb.ListEntry]
+	setRows          *ui.Signal[[]string]
+	zsetRows         *ui.Signal[[]redisdb.ZSetEntry]
+	addA             *ui.Signal[string]
+	addB             *ui.Signal[string]
+	editDraft        *ui.Signal[string]
+	splitWidth       *ui.Signal[float32] // browser | inspector split
 
 	// Connection editor signals.
 	editorOpen  *ui.Signal[bool]
@@ -171,6 +217,8 @@ func NewState(cfg Config) (*State, error) {
 	st.browserErr = ui.NewSignal("")
 	st.browserSelected = ui.NewSignal("")
 	st.browserRebind = ui.NewSignal(false)
+	st.splitWidth = ui.NewSignal(float32(380))
+	st.initInspectorSignals()
 	return st, nil
 }
 
@@ -292,6 +340,8 @@ func (s *State) SelectProfile(id string) {
 	if s.selectedID.Get() == id {
 		return
 	}
+	// The inspector belongs to the profile's view; a switch ends it.
+	s.closeInspector()
 	s.selectedID.Set(id)
 	s.browserSelected.Set("")
 	s.browserErr.Set("")
@@ -551,6 +601,7 @@ func (s *State) DisconnectProfile(id string) {
 	sess.Close()
 	s.setConnState(id, ConnState{Status: redisdb.StatusDisconnected})
 	if s.selectedID.Get() == id {
+		s.closeInspector()
 		s.resetBrowser("", 0)
 	}
 }
@@ -752,6 +803,7 @@ func (s *State) DeleteProfile(id string, confirm func() bool) {
 
 // Shutdown cancels every open session and scanner; the app calls it on quit.
 func (s *State) Shutdown() {
+	s.stopTTLTicker()
 	s.mu.Lock()
 	sessions := s.sessions
 	scanners := s.scanners
