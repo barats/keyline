@@ -1,0 +1,202 @@
+// Package redisdb is the only package that imports go-redis (ADR 0003):
+// one Session per open profile owns the client, the root context that
+// cancels every action under it, and the error vocabulary the UI shows.
+// Views never build their own connections.
+package redisdb
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/barats/keyline/internal/store"
+	"github.com/redis/go-redis/v9"
+)
+
+// Status is a session's connection state, shown as the sidebar dot.
+type Status int
+
+const (
+	StatusDisconnected Status = iota
+	StatusConnecting
+	StatusConnected
+	StatusError
+)
+
+func (s Status) String() string {
+	switch s {
+	case StatusConnecting:
+		return "connecting"
+	case StatusConnected:
+		return "connected"
+	case StatusError:
+		return "error"
+	default:
+		return "disconnected"
+	}
+}
+
+// Logger receives connection events. Secrets never pass through it (ADR 0002).
+type Logger interface {
+	Logf(format string, args ...any)
+}
+
+// Session owns one open profile's connection. Actions derive their context
+// from Session.Context; closing or replacing the session cancels them all.
+type Session struct {
+	profile store.Profile
+
+	mu       sync.Mutex
+	client   *redis.Client
+	ctx      context.Context
+	cancel   context.CancelFunc
+	status   Status
+	lastErr  string
+	onChange func(Status, string)
+}
+
+// NewSession makes a session for the profile, initially disconnected.
+// onChange, when set, reports every status change; it is called from the
+// goroutines driving the session, so it must marshal changes to the UI
+// itself (Context.Post in the caller).
+func NewSession(p store.Profile, onChange func(Status, string)) *Session {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &Session{
+		profile:  p,
+		ctx:      ctx,
+		cancel:   cancel,
+		status:   StatusDisconnected,
+		onChange: onChange,
+	}
+}
+
+// Context returns the session's root context. Actions started with it are
+// canceled by Close.
+func (s *Session) Context() context.Context { return s.ctx }
+
+// Status returns the current status and last error.
+func (s *Session) Status() (Status, string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.status, s.lastErr
+}
+
+// Client returns the live client; it is nil until Connect succeeds.
+func (s *Session) Client() *redis.Client {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.client
+}
+
+// Options builds the go-redis options for the profile and resolved password.
+func Options(p store.Profile, password string) (*redis.Options, error) {
+	addr := ""
+	for _, a := range p.Addrs {
+		if a != "" {
+			addr = a
+			break
+		}
+	}
+	if addr == "" {
+		return nil, fmt.Errorf("profile %q has no address", p.Name)
+	}
+	return &redis.Options{
+		Addr:      addr,
+		Username:  p.Username,
+		Password:  password,
+		DB:        p.DB,
+		Protocol:  3,
+		TLSConfig: TLSConfig(p.TLS, addr),
+	}, nil
+}
+
+// Connect dials the profile and pings it. It returns nil once the session
+// is usable. The dial shares the session context, so a Close during the
+// attempt aborts it.
+func (s *Session) Connect(ctx context.Context, password string) error {
+	s.mu.Lock()
+	if s.client != nil {
+		s.mu.Unlock()
+		return errors.New("session is already connected")
+	}
+	p := s.profile
+	opts, err := Options(p, password)
+	if err != nil {
+		s.mu.Unlock()
+		s.setStatus(StatusError, err.Error())
+		return err
+	}
+	// Keep the dial responsive: the default 5s dial timeout plus a read
+	// timeout bounds the whole attempt when the host is unreachable.
+	opts.DialTimeout = 5 * time.Second
+	opts.ReadTimeout = 5 * time.Second
+	opts.WriteTimeout = 5 * time.Second
+	s.mu.Unlock()
+
+	s.setStatus(StatusConnecting, "")
+	addr := opts.Addr
+
+	dialCtx, dialCancel := context.WithCancel(ctx)
+	defer dialCancel()
+	client := redis.NewClient(opts)
+	if err := client.Ping(dialCtx).Err(); err != nil {
+		_ = client.Close()
+		msg := DescribeError(err, addr)
+		s.setStatus(StatusError, msg)
+		return errors.New(msg)
+	}
+
+	s.mu.Lock()
+	s.client = client
+	s.mu.Unlock()
+	s.setStatus(StatusConnected, "")
+	return nil
+}
+
+// Close cancels the session's context and closes the client, whatever the
+// status was. It is safe to call more than once.
+func (s *Session) Close() {
+	s.mu.Lock()
+	client := s.client
+	s.client = nil
+	s.cancel()
+	s.mu.Unlock()
+
+	if client != nil {
+		_ = client.Close()
+	}
+	s.setStatus(StatusDisconnected, "")
+}
+
+func (s *Session) setStatus(status Status, lastErr string) {
+	s.mu.Lock()
+	s.status = status
+	s.lastErr = lastErr
+	onChange := s.onChange
+	s.mu.Unlock()
+	if onChange != nil {
+		onChange(status, lastErr)
+	}
+}
+
+// TestConnection dials a profile without keeping a session, for the
+// connection editor's Test Connection button. The error is already in
+// DescribeError form.
+func TestConnection(ctx context.Context, p store.Profile, password string) error {
+	opts, err := Options(p, password)
+	if err != nil {
+		return err
+	}
+	opts.DialTimeout = 5 * time.Second
+	opts.ReadTimeout = 5 * time.Second
+	opts.WriteTimeout = 5 * time.Second
+
+	client := redis.NewClient(opts)
+	defer func() { _ = client.Close() }()
+	if err := client.Ping(ctx).Err(); err != nil {
+		return errors.New(DescribeError(err, opts.Addr))
+	}
+	return nil
+}

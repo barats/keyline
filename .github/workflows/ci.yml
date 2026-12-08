@@ -1,0 +1,90 @@
+# CI per Tech_Design §12: vet + unit tests on macOS/Linux/Windows,
+# golangci-lint, integration against Redis 8 + Valkey 8 (plus auth and TLS
+# servers), and smoke builds of every release target.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+      - uses: golangci/golangci-lint-action@v6
+        with:
+          version: latest
+
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+      - run: go vet ./...
+      - run: go test ./...
+
+  integration:
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:8
+        ports:
+          - 6379:6379
+      valkey:
+        image: valkey/valkey:8
+        ports:
+          - 6380:6379
+    env:
+      KEYLINE_INTEGRATION: '1'
+      KEYLINE_AUTH_ADDR: 127.0.0.1:6391
+      KEYLINE_AUTH_PASSWORD: keyline-secret
+      KEYLINE_TLS_ADDR: 127.0.0.1:6390
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+      - name: Start auth-required Redis (6391)
+        run: |
+          docker run -d --name keyline-auth -p 127.0.0.1:6391:6379 \
+            redis:8 redis-server --requirepass keyline-secret
+      - name: Start TLS-only Redis (6390)
+        run: |
+          mkdir -p /tmp/certs
+          openssl req -x509 -newkey rsa:2048 -nodes -days 30 \
+            -keyout /tmp/certs/server.key -out /tmp/certs/server.crt \
+            -subj "/CN=localhost" \
+            -addext "subjectAltName=DNS:localhost,IP:127.0.0.1"
+          docker run -d --name keyline-tls -p 127.0.0.1:6390:6379 \
+            -v /tmp/certs:/tls:ro \
+            redis:8 redis-server --port 0 --tls-port 6379 \
+            --tls-cert-file /tls/server.crt --tls-key-file /tls/server.key \
+            --tls-ca-cert-file /tls/server.crt --tls-auth-clients no
+      - run: go test ./internal/redisdb -run Integration -v
+
+  smoke-builds:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - { goos: darwin, goarch: amd64 }
+          - { goos: darwin, goarch: arm64 }
+          - { goos: linux, goarch: amd64 }
+          - { goos: linux, goarch: arm64 }
+          - { goos: windows, goarch: amd64 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+      - run: CGO_ENABLED=0 GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }} go build -o keyline-${{ matrix.goos }}-${{ matrix.goarch }} ./cmd/keyline

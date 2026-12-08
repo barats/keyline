@@ -1,0 +1,6 @@
+keyline
+keyline.exe
+*.test
+coverage.out
+.DS_Store
+.certs/
