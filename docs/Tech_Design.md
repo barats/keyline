@@ -16,7 +16,7 @@ Companion documents:
 | Layer | Choice | Notes |
 | --- | --- | --- |
 | UI | MyGo `ui` package (native, GPU-drawn) | Pinned `v1.0.0-beta.6`; upgrades only at milestone boundaries (ADR 0001) |
-| Language | Go 1.27.3+ | Local machine has 1.27.0; `GOTOOLCHAIN=auto` fetches 1.27.3 |
+| Language | Go 1.27.3+ | MyGo's `go.mod` floor; the local default is 1.27.4 |
 | Redis | `github.com/redis/go-redis/v9` | Direct + TLS in 0.1; Sentinel/Cluster/SSH stored in the schema, gated to 0.2 |
 | Secrets | OS secret store via pure-Go routes | Keychain CLI / libsecret D-Bus / Windows Credential Manager (ADR 0002) |
 | Tests | miniredis (unit); Redis 8 + Valkey in podman (integration) | ADR 0006 |

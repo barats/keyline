@@ -17,8 +17,7 @@ webview path (which MyGo also offers) for at most one opt-in visualization later
 
 **Consequences**
 
-- Builds need Go 1.27.3+ (MyGo's `go.mod` floor); the local 1.27.0 toolchain auto-upgrades via
-  `GOTOOLCHAIN=auto`.
+- Builds need Go 1.27.3+ (MyGo's `go.mod` floor); the local default is 1.27.4.
 - Linux needs GTK 4.14+ and Vulkan (CPU fallback where DMA-BUF is absent); 32-bit platforms
   fail at `App.Run` and stay unsupported.
 - All performance claims so far are MyGo's own; Keyline measures its own numbers for the README
