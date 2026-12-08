@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/barats/keyline/internal/store"
+	"github.com/redis/go-redis/v9"
 )
 
 // The integration suite runs against real servers (Redis 8 primary, Valkey
@@ -309,4 +310,92 @@ func waitForIntegration(t *testing.T, cond func() bool, msg string) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	t.Fatal(msg)
+}
+
+// TestIntegrationInspectorWindows drives the typed layer against real
+// Redis 8 (RESP3): meta with OBJECT ENCODING and MEMORY USAGE, and
+// HSCAN cursor paging that miniredis cannot exercise (its SCAN family
+// returns everything per call).
+func TestIntegrationInspectorWindows(t *testing.T) {
+	if !integrationEnabled() {
+		t.Skip("set KEYLINE_INTEGRATION=1 to run against real servers")
+	}
+	p := testProfile(addrFromEnv(t, "KEYLINE_REDIS_ADDR", "127.0.0.1:6379"))
+	s := NewSession(p, nil)
+	defer s.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := s.Connect(ctx, ""); err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	if err := s.RebindDB(8); err != nil {
+		t.Fatalf("rebind to db 8: %v", err)
+	}
+	c := s.Client()
+	if err := c.FlushDB(ctx).Err(); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+	t.Cleanup(func() { _ = c.FlushDB(context.Background()).Err() })
+
+	// Seed: a 600-field hash (pages), a 1200-element list, a zset.
+	pipe := c.Pipeline()
+	for i := 0; i < 600; i++ {
+		pipe.HSet(ctx, "big:hash", fmt.Sprintf("f%04d", i), fmt.Sprintf("v%d", i))
+	}
+	for i := 0; i < 1200; i++ {
+		pipe.RPush(ctx, "big:list", fmt.Sprintf("e%d", i))
+	}
+	pipe.ZAdd(ctx, "scores", redis.Z{Score: 1.5, Member: "m1"}, redis.Z{Score: -2, Member: "m0"})
+	pipe.Expire(ctx, "big:hash", 10*time.Minute)
+	if _, err := pipe.Exec(ctx); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	meta, err := s.LoadMeta(ctx, "big:hash")
+	if err != nil {
+		t.Fatalf("meta: %v", err)
+	}
+	if meta.Type != "hash" || meta.Total != 600 {
+		t.Fatalf("meta = %+v", meta)
+	}
+	if meta.Encoding == "" {
+		t.Fatal("OBJECT ENCODING empty on Redis 8")
+	}
+	if meta.MemoryUsage <= 0 {
+		t.Fatalf("memory usage = %d, want bytes", meta.MemoryUsage)
+	}
+	if !meta.TTLKnown || meta.TTL <= 0 {
+		t.Fatalf("ttl known = %v value = %v, want ~10m", meta.TTLKnown, meta.TTL)
+	}
+
+	w, err := s.LoadWindow(ctx, "big:hash", "hash", 0, 0)
+	if err != nil {
+		t.Fatalf("first window: %v", err)
+	}
+	if len(w.Hash) != InspectorWindowSize || !w.HasMore || w.Cursor == 0 {
+		t.Fatalf("first window: %d entries more=%v cursor=%d", len(w.Hash), w.HasMore, w.Cursor)
+	}
+	w2, err := s.LoadWindow(ctx, "big:hash", "hash", w.Cursor, 0)
+	if err != nil {
+		t.Fatalf("second window: %v", err)
+	}
+	if len(w.Hash)+len(w2.Hash) != 600 || w2.HasMore {
+		t.Fatalf("paged windows = %d + %d, more=%v", len(w.Hash), len(w2.Hash), w2.HasMore)
+	}
+
+	lw, err := s.LoadWindow(ctx, "big:list", "list", 0, 500)
+	if err != nil {
+		t.Fatalf("list window: %v", err)
+	}
+	if len(lw.List) != InspectorWindowSize || lw.List[0].Index != 500 {
+		t.Fatalf("list window = %d entries at %d", len(lw.List), lw.List[0].Index)
+	}
+
+	zw, err := s.LoadWindow(ctx, "scores", "zset", 0, 0)
+	if err != nil {
+		t.Fatalf("zset window: %v", err)
+	}
+	if len(zw.ZSet) != 2 || zw.ZSet[0].Member != "m0" {
+		t.Fatalf("zset window = %+v, want m0 before m1", zw.ZSet)
+	}
 }

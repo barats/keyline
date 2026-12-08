@@ -50,8 +50,10 @@ func browserView(st *State) {
 			})
 		})
 		// ⌘K focuses the filter (Tech_Design §9); the binding lives as
-		// long as the browser does.
+		// long as the browser does. ⌘⌫ deletes the open or selected key
+		// behind a confirm.
 		ui.Shortcut(ui.Cmd, ui.KeyK, func() { filterField.Focus() })
+		ui.Shortcut(ui.Cmd, ui.KeyBackspace, func() { confirmDeleteKey(st) })
 		// Typing debounces into the scanner (Tech_Design §5.1).
 		ui.Watch(st.browserFilter.Get, func(filter, _ string) { st.SetBrowserFilter(filter) })
 		// The selector writes the signal on a user choice; programmatic
@@ -102,6 +104,7 @@ func browserList(st *State) {
 		RowLabel(func(r redisdb.KeyRow) string { return r.Name }).
 		NearEnd(20).
 		EndReached(func(int) { st.BrowserLoadMore() }).
+		OnActivate(func(r redisdb.KeyRow) { st.OpenKeyRow(r) }).
 		Style(s.Of(s.Width(s.Fill), s.Grow(1)))
 }
 
