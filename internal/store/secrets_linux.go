@@ -126,7 +126,7 @@ func connect() (*dbus.Conn, dbus.BusObject, func(), error) {
 	// The service only answers once we call it; a ping maps a missing
 	// daemon to ErrUnsupported early.
 	if err := service.Call("org.freedesktop.DBus.Peer.Ping", 0).Err; err != nil {
-		conn.Close()
+		_ = conn.Close()
 		return nil, nil, nil, mapErr(err)
 	}
 	return conn, service, func() { _ = conn.Close() }, nil

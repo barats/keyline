@@ -36,6 +36,8 @@ var (
 func newOSStore() osStore { return credentialManager{} }
 
 // credential mirrors the C CREDENTIAL structure for generic credentials.
+// Pointer-typed fields keep the CredReadW result out of uintptr so vet's
+// unsafeptr check stays clean.
 type credential struct {
 	Flags              uint32
 	Type               uint32
@@ -43,10 +45,10 @@ type credential struct {
 	Comment            *uint16
 	LastWritten        windows.Filetime
 	CredentialBlobSize uint32
-	CredentialBlob     uintptr
+	CredentialBlob     unsafe.Pointer
 	Persist            uint32
 	AttributeCount     uint32
-	Attributes         uintptr
+	Attributes         unsafe.Pointer
 	TargetAlias        *uint16
 	UserName           *uint16
 }
@@ -61,7 +63,7 @@ func (credentialManager) Set(id, password string) error {
 		Type:               credTypeGeneric,
 		TargetName:         target,
 		CredentialBlobSize: uint32(len(blob) * 2),
-		CredentialBlob:     uintptr(unsafe.Pointer(&blob[0])),
+		CredentialBlob:     unsafe.Pointer(&blob[0]),
 		Persist:            credPersistLocalMachine,
 	}
 	r1, _, callErr := procCredWrite.Call(uintptr(unsafe.Pointer(cred)), 0)
@@ -75,12 +77,12 @@ func (credentialManager) Get(id string) (string, error) {
 	if err := advapi32.Load(); err != nil {
 		return "", ErrUnsupported
 	}
-	var credPtr uintptr
+	var cred *credential
 	r1, _, callErr := procCredRead.Call(
 		uintptr(unsafe.Pointer(utf16Ptr(credentialTargetPrefix+id))),
 		credTypeGeneric,
 		0,
-		uintptr(unsafe.Pointer(&credPtr)),
+		uintptr(unsafe.Pointer(&cred)),
 	)
 	if r1 == 0 {
 		if isNotFound(callErr) {
@@ -88,13 +90,12 @@ func (credentialManager) Get(id string) (string, error) {
 		}
 		return "", fmt.Errorf("credential manager: read: %w", callErr)
 	}
-	defer procCredFree.Call(credPtr)
-	cred := (*credential)(unsafe.Pointer(credPtr))
+	defer procCredFree.Call(uintptr(unsafe.Pointer(cred)))
 	size := int(cred.CredentialBlobSize) / 2
 	if size == 0 {
 		return "", nil
 	}
-	runes := unsafe.Slice((*uint16)(unsafe.Pointer(cred.CredentialBlob)), size)
+	runes := unsafe.Slice((*uint16)(cred.CredentialBlob), size)
 	return string(utf16.Decode(runes)), nil
 }
 
