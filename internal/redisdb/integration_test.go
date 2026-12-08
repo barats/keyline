@@ -2,6 +2,7 @@ package redisdb
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -163,4 +164,149 @@ func TestIntegrationTLSVerificationRejectsSelfSigned(t *testing.T) {
 	if !strings.Contains(err.Error(), "TLS") {
 		t.Fatalf("err = %v, want a TLS message", err)
 	}
+}
+
+// TestIntegrationScanPaging exercises cursor paging the way real servers
+// page: COUNT is a hint, batches arrive one per scan, and load-more walks
+// the cursor to exhaustion. miniredis cannot fake this (its SCAN returns
+// everything at once), so it runs only against the real servers.
+func TestIntegrationScanPaging(t *testing.T) {
+	if !integrationEnabled() {
+		t.Skip("set KEYLINE_INTEGRATION=1 to run against real servers")
+	}
+	p := testProfile(addrFromEnv(t, "KEYLINE_REDIS_ADDR", "127.0.0.1:6379"))
+	s := NewSession(p, nil)
+	defer s.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := s.Connect(ctx, ""); err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+
+	// Isolate on db 7 and clear it defensively.
+	if err := s.RebindDB(7); err != nil {
+		t.Fatalf("rebind to db 7: %v", err)
+	}
+	dbClient := s.Client()
+	if err := dbClient.FlushDB(ctx).Err(); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+	t.Cleanup(func() { _ = dbClient.FlushDB(context.Background()).Err() })
+
+	pipe := s.Client().Pipeline()
+	for i := 0; i < 1000; i++ {
+		pipe.Set(ctx, fmt.Sprintf("page:%04d", i), "v", 0)
+	}
+	if _, err := pipe.Exec(ctx); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	ev, log := newLog()
+	sc := NewScanner(s, ScannerOptions{Count: 300}, *ev)
+	defer sc.Close()
+
+	sc.Refresh()
+	waitForIntegration(t, log.settled, "first batch did not settle")
+	first := len(log.lastRows())
+	if first == 0 || first >= 1000 {
+		t.Fatalf("first batch = %d rows, want one page of a 1000-key keyspace", first)
+	}
+
+	for i := 0; i < 10 && sc.hasCursorNow(); i++ {
+		before := log.rowUpdates()
+		sc.LoadMore()
+		waitForIntegration(t, func() bool { return log.settled() && log.rowUpdates() > before }, "load more did not settle")
+	}
+	if sc.hasCursorNow() {
+		t.Fatal("cursor survived a full iteration")
+	}
+	if len(log.lastRows()) != 1000 {
+		t.Fatalf("rows = %d, want all 1000", len(log.lastRows()))
+	}
+	if msg := log.lastError(); msg != "" {
+		t.Fatalf("paging reported %q", msg)
+	}
+}
+
+// TestIntegrationHundredKKeyspace is the milestone-2 bar (Tech_Design
+// §13): a 100k+ keyspace scans and pages promptly. It measures the
+// pipeline, not the UI frames; the owner's manual pass covers scrolling.
+func TestIntegrationHundredKKeyspace(t *testing.T) {
+	if !integrationEnabled() {
+		t.Skip("set KEYLINE_INTEGRATION=1 to run against real servers")
+	}
+	if testing.Short() {
+		t.Skip("short mode skips the 100k seeding")
+	}
+	p := testProfile(addrFromEnv(t, "KEYLINE_REDIS_ADDR", "127.0.0.1:6379"))
+	s := NewSession(p, nil)
+	defer s.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	if err := s.Connect(ctx, ""); err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+
+	if err := s.RebindDB(8); err != nil {
+		t.Fatalf("rebind to db 8: %v", err)
+	}
+	dbClient := s.Client()
+	if err := dbClient.FlushDB(ctx).Err(); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+	t.Cleanup(func() { _ = dbClient.FlushDB(context.Background()).Err() })
+
+	seedStart := time.Now()
+	for base := 0; base < 100000; base += 1000 {
+		pipe := s.Client().Pipeline()
+		for i := base; i < base+1000; i++ {
+			pipe.Set(ctx, fmt.Sprintf("app:%03d:item:%06d", i%50, i), "payload", 0)
+		}
+		if _, err := pipe.Exec(ctx); err != nil {
+			t.Fatalf("seed at %d: %v", base, err)
+		}
+	}
+	t.Logf("seeded 100k keys in %s", time.Since(seedStart))
+
+	ev, log := newLog()
+	sc := NewScanner(s, ScannerOptions{}, *ev)
+	defer sc.Close()
+
+	start := time.Now()
+	sc.Refresh()
+	waitForIntegration(t, log.settled, "first batch did not settle")
+	t.Logf("first batch of %d rows in %s", len(log.lastRows()), time.Since(start))
+
+	loaded := len(log.lastRows())
+	start = time.Now()
+	for i := 0; i < 50 && sc.hasCursorNow() && loaded < 10000; i++ {
+		before := log.rowUpdates()
+		sc.LoadMore()
+		waitForIntegration(t, func() bool { return log.settled() && log.rowUpdates() > before }, "load more stalled")
+		loaded = len(log.lastRows())
+	}
+	elapsed := time.Since(start)
+	t.Logf("loaded %d rows via load-more in %s", loaded, elapsed)
+	if loaded < 10000 {
+		t.Fatalf("loaded only %d rows", loaded)
+	}
+	if elapsed > 10*time.Second {
+		t.Fatalf("paging 10k rows took %s", elapsed)
+	}
+	if msg := log.lastError(); msg != "" {
+		t.Fatalf("scale run reported %q", msg)
+	}
+}
+
+// waitForIntegration polls cond for the integration suite's longer budget.
+func waitForIntegration(t *testing.T, cond func() bool, msg string) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal(msg)
 }

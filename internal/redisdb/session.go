@@ -54,6 +54,8 @@ type Session struct {
 	cancel   context.CancelFunc
 	status   Status
 	lastErr  string
+	password string // retained for RebindDB; never leaves the package
+	db       int    // the client's current logical database
 	onChange func(Status, string)
 }
 
@@ -150,9 +152,18 @@ func (s *Session) Connect(ctx context.Context, password string) error {
 
 	s.mu.Lock()
 	s.client = client
+	s.password = password
+	s.db = opts.DB
 	s.mu.Unlock()
 	s.setStatus(StatusConnected, "")
 	return nil
+}
+
+// DB returns the client's current logical database.
+func (s *Session) DB() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.db
 }
 
 // Close cancels the session's context and closes the client, whatever the
@@ -161,6 +172,7 @@ func (s *Session) Close() {
 	s.mu.Lock()
 	client := s.client
 	s.client = nil
+	s.password = ""
 	s.cancel()
 	s.mu.Unlock()
 
@@ -168,6 +180,58 @@ func (s *Session) Close() {
 		_ = client.Close()
 	}
 	s.setStatus(StatusDisconnected, "")
+}
+
+// addr returns the profile's first address, for error messages.
+func (s *Session) addr() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := s.profile
+	for _, a := range p.Addrs {
+		if a != "" {
+			return a
+		}
+	}
+	return "(no address)"
+}
+
+// RebindDB rebuilds the client against another logical database,
+// returning the session to StatusConnected when it succeeds. In-flight
+// calls on the old client fail; the caller restarts the browser after it.
+func (s *Session) RebindDB(db int) error {
+	s.mu.Lock()
+	client, password, p := s.client, s.password, s.profile
+	s.mu.Unlock()
+	if client == nil {
+		return errors.New("session is not connected")
+	}
+
+	opts, err := Options(p, password)
+	if err != nil {
+		return err
+	}
+	opts.DB = db
+	opts.DialTimeout = 5 * time.Second
+	opts.ReadTimeout = 5 * time.Second
+	opts.WriteTimeout = 5 * time.Second
+
+	next := redis.NewClient(opts)
+	pingCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := next.Ping(pingCtx).Err(); err != nil {
+		_ = next.Close()
+		return errors.New(DescribeError(err, opts.Addr))
+	}
+
+	s.mu.Lock()
+	old := s.client
+	s.client = next
+	s.db = db
+	s.mu.Unlock()
+	if old != nil {
+		_ = old.Close()
+	}
+	return nil
 }
 
 func (s *Session) setStatus(status Status, lastErr string) {

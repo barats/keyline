@@ -41,11 +41,10 @@ func New() (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	if settings, err := store.LoadSettings(settingsPath); err != nil {
+	settings, err := store.LoadSettings(settingsPath)
+	if err != nil {
 		// Bad settings only cost the overrides; the defaults stand.
 		log.Logf("settings.json is unreadable (%v); using defaults", err)
-	} else {
-		_ = settings
 	}
 
 	secrets := store.DefaultSecrets(func() bool {
@@ -59,6 +58,7 @@ func New() (*App, error) {
 	state, err := ui.NewState(ui.Config{
 		ProfilesPath: profilesPath,
 		Secrets:      secrets,
+		Settings:     settings,
 		Logger:       log,
 	})
 	if err != nil {

@@ -200,8 +200,11 @@ func TestConnectFlow(t *testing.T) {
 		return st.ConnState(p.ID).Status == redisdb.StatusConnected
 	}, "profile did not connect")
 
-	if !tr.HasText("Connected to") {
-		t.Fatalf("connected pane missing: %v", tr.Texts())
+	// The browser replaces the placeholder: db selector and disconnect
+	// live in the toolbar and header. (TextInput placeholders do not
+	// appear in the tester's text capture.)
+	if !tr.HasText("Database") {
+		t.Fatalf("browser toolbar missing: %v", tr.Texts())
 	}
 	if !tr.HasText("Disconnect") {
 		t.Fatal("disconnect button missing")
@@ -337,20 +340,253 @@ func TestRootContextCancelsConnect(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		st.ConnectProfile(p.ID)
-		deadline := time.Now().Add(5 * time.Second)
-		for time.Now().Before(deadline) {
-			if st.ConnState(p.ID).Status == redisdb.StatusError ||
-				st.ConnState(p.ID).Status == redisdb.StatusDisconnected {
-				close(done)
-				return
-			}
-			time.Sleep(5 * time.Millisecond)
-		}
-		close(done)
 	}()
 	// Cancel while the dial is in flight.
 	time.Sleep(20 * time.Millisecond)
 	cancel()
 	<-done
+
+	// The dial aborts with the canceled context and the session lands in
+	// a terminal state. Session.Status reads under the session's mutex,
+	// so polling it here stays race-free against the connect goroutine;
+	// the UI signals belong to the main thread and no test goroutine may
+	// read them concurrently (the tester-backed tests cover that path).
+	st.mu.Lock()
+	sess := st.sessions[p.ID]
+	st.mu.Unlock()
+	if sess == nil {
+		t.Fatal("no session for the canceled connect")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		status, _ := sess.Status()
+		if status == redisdb.StatusError || status == redisdb.StatusDisconnected {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("canceled connect settled at %s, want error or disconnected", status)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func connectTestProfile(t *testing.T, st *State, tr *ui.Tester, p store.Profile) {
+	t.Helper()
+	st.doc.Upsert(p)
+	if err := st.refresh(); err != nil {
+		t.Fatal(err)
+	}
+	tr.Frame()
+	st.ConnectProfile(p.ID)
+	eventually(t, tr, func() bool {
+		return st.ConnState(p.ID).Status == redisdb.StatusConnected
+	}, "profile did not connect")
+	eventually(t, tr, func() bool {
+		return st.scanners[p.ID] != nil
+	}, "scanner did not start")
+}
+
+func TestBrowserShowsKeys(t *testing.T) {
+	mr := miniredis.RunT(t)
+	for _, k := range []string{"user:1", "user:2", "session:abc"} {
+		if err := mr.Set(k, "v"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, _ := newTestState(t)
+	tr := newTester(st)
+	defer tr.Close()
+
+	p := store.NewProfile("local")
+	p.Addrs = []string{mr.Addr()}
+	connectTestProfile(t, st, tr, p)
+
+	eventually(t, tr, func() bool {
+		return tr.HasText("user:1") && tr.HasText("session:abc")
+	}, "keys did not reach the list")
+}
+
+func TestBrowserFilterRestartsScan(t *testing.T) {
+	mr := miniredis.RunT(t)
+	for _, k := range []string{"user:1", "user:2", "session:abc"} {
+		if err := mr.Set(k, "v"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, _ := newTestState(t)
+	tr := newTester(st)
+	defer tr.Close()
+
+	p := store.NewProfile("local")
+	p.Addrs = []string{mr.Addr()}
+	connectTestProfile(t, st, tr, p)
+
+	st.browserFilter.Set("user")
+	eventually(t, tr, func() bool {
+		rows := st.browserRows.Get()
+		return len(rows) == 2 && tr.HasText("user:1")
+	}, "filter did not narrow the rows")
+
+	// Mid-scan restarts stay clean: change the filter while the previous
+	// debounced scan may still run.
+	st.browserFilter.Set("session")
+	eventually(t, tr, func() bool {
+		rows := st.browserRows.Get()
+		return len(rows) == 1 && rows[0].Name == "session:abc"
+	}, "second filter did not restart cleanly")
+}
+
+func TestBrowserEmptyKeyspaceState(t *testing.T) {
+	mr := miniredis.RunT(t)
+	st, _ := newTestState(t)
+	tr := newTester(st)
+	defer tr.Close()
+
+	p := store.NewProfile("empty")
+	p.Addrs = []string{mr.Addr()}
+	connectTestProfile(t, st, tr, p)
+
+	eventually(t, tr, func() bool {
+		return tr.HasText("Database 0 is empty")
+	}, "empty keyspace state missing")
+}
+
+func TestBrowserPrefetchFillsTypes(t *testing.T) {
+	mr := miniredis.RunT(t)
+	if err := mr.Set("plain", "v"); err != nil {
+		t.Fatal(err)
+	}
+	mr.HSet("h", "f", "a")
+	st, _ := newTestState(t)
+	tr := newTester(st)
+	defer tr.Close()
+
+	p := store.NewProfile("local")
+	p.Addrs = []string{mr.Addr()}
+	connectTestProfile(t, st, tr, p)
+
+	// The visible-range prefetch fills TYPE for the rendered rows.
+	eventually(t, tr, func() bool {
+		rows := st.browserRows.Get()
+		if len(rows) != 2 {
+			return false
+		}
+		for _, r := range rows {
+			if r.Type == "" {
+				return false
+			}
+		}
+		return true
+	}, "prefetch did not fill row types")
+}
+
+func TestBrowserProfileSwitchRestoresRows(t *testing.T) {
+	mr := miniredis.RunT(t)
+	for _, k := range []string{"alpha:1", "alpha:2"} {
+		if err := mr.Set(k, "v"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mr.Select(1)
+	for _, k := range []string{"beta:1"} {
+		if err := mr.Set(k, "v"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mr.Select(0)
+
+	st, _ := newTestState(t)
+	tr := newTester(st)
+	defer tr.Close()
+
+	pa := store.NewProfile("alpha")
+	pa.Addrs = []string{mr.Addr()}
+	pb := store.NewProfile("beta")
+	pb.Addrs = []string{mr.Addr()}
+	pb.DB = 1
+	connectTestProfile(t, st, tr, pa)
+	connectTestProfile(t, st, tr, pb)
+
+	// Both connections are open; switching restores each scanner's rows.
+	eventually(t, tr, func() bool {
+		rows := st.browserRows.Get()
+		return len(rows) == 1 && rows[0].Name == "beta:1"
+	}, "beta's rows missing after connect")
+	st.SelectProfile(pa.ID)
+	eventually(t, tr, func() bool {
+		rows := st.browserRows.Get()
+		return len(rows) == 2 && rows[0].Name == "alpha:1"
+	}, "alpha's rows did not come back on switch")
+	st.SelectProfile(pb.ID)
+	eventually(t, tr, func() bool {
+		rows := st.browserRows.Get()
+		return len(rows) == 1 && rows[0].Name == "beta:1"
+	}, "beta's rows did not come back on switch")
+}
+
+func TestBrowserDbSwitch(t *testing.T) {
+	mr := miniredis.RunT(t)
+	if err := mr.Set("only-db0", "v"); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := newTestState(t)
+	tr := newTester(st)
+	defer tr.Close()
+
+	p := store.NewProfile("local")
+	p.Addrs = []string{mr.Addr()}
+	connectTestProfile(t, st, tr, p)
+
+	eventually(t, tr, func() bool {
+		return tr.HasText("only-db0")
+	}, "db0 key missing")
+
+	st.SetBrowserDB("1")
+	eventually(t, tr, func() bool {
+		rows := st.browserRows.Get()
+		return st.browserDB.Get() == "1" && len(rows) == 0 && !st.browserRebind.Get()
+	}, "db switch did not complete")
+	eventually(t, tr, func() bool {
+		return tr.HasText("Database 1 is empty")
+	}, "db 1 empty state missing")
+}
+
+func TestBrowserDisconnectClearsBrowser(t *testing.T) {
+	mr := miniredis.RunT(t)
+	if err := mr.Set("k", "v"); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := newTestState(t)
+	tr := newTester(st)
+	defer tr.Close()
+
+	p := store.NewProfile("local")
+	p.Addrs = []string{mr.Addr()}
+	connectTestProfile(t, st, tr, p)
+	eventually(t, tr, func() bool { return len(st.browserRows.Get()) == 1 }, "rows missing")
+
+	st.DisconnectSelected()
+	eventually(t, tr, func() bool {
+		return len(st.browserRows.Get()) == 0 &&
+			st.ConnState(p.ID).Status == redisdb.StatusDisconnected
+	}, "disconnect did not clear the browser")
+}
+
+func TestBrowserShortcutKFocusesFilter(t *testing.T) {
+	mr := miniredis.RunT(t)
+	st, _ := newTestState(t)
+	tr := newTester(st)
+	defer tr.Close()
+
+	p := store.NewProfile("local")
+	p.Addrs = []string{mr.Addr()}
+	connectTestProfile(t, st, tr, p)
+
+	tr.Key(ui.Cmd, ui.KeyK)
+	tr.Frame()
+	if !tr.Focused("Filter keys") {
+		t.Fatal("⌘K did not focus the filter field")
+	}
 }

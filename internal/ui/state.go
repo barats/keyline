@@ -6,6 +6,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"reflect"
@@ -38,6 +39,9 @@ type Config struct {
 	ProfilesPath string
 	// Secrets is the secret service (ADR 0002).
 	Secrets *store.Secrets
+	// Settings holds the tunables (scan count, window cap); zero takes
+	// the defaults from Tech_Design §3.
+	Settings store.Settings
 	// Logger receives connection events; nil disables logging.
 	Logger redisdb.Logger
 	// Root is the app's root context; closing it cancels connects.
@@ -49,22 +53,34 @@ type Config struct {
 // run on the main thread (view handlers) and marshal goroutine results back
 // through the window context.
 type State struct {
-	cfg    Config
-	doc    *store.Document
-	root   context.Context
-	logger redisdb.Logger
+	cfg      Config
+	settings store.Settings
+	doc      *store.Document
+	root     context.Context
+	logger   redisdb.Logger
 
 	// ctx is the window context, captured by the root view for Post.
 	ctx *ui.Context
 
-	// mu guards sessions, which goroutines touch too.
+	// mu guards sessions, scanners, which goroutines touch too.
 	mu       sync.Mutex
 	sessions map[string]*redisdb.Session
+	scanners map[string]*redisdb.Scanner
 
 	// Sidebar signals.
 	profiles   *ui.Signal[[]store.Profile]
 	selectedID *ui.Signal[string]
 	connStates *ui.Signal[map[string]ConnState]
+
+	// Key browser signals (the selected profile's view).
+	browserFilter   *ui.Signal[string]
+	browserDB       *ui.Signal[string]
+	browserRows     *ui.Signal[[]redisdb.KeyRow]
+	browserScanning *ui.Signal[bool]
+	browserCapped   *ui.Signal[bool]
+	browserErr      *ui.Signal[string]
+	browserSelected *ui.Signal[string]
+	browserRebind   *ui.Signal[bool] // a db switch is in flight
 
 	// Connection editor signals.
 	editorOpen  *ui.Signal[bool]
@@ -93,12 +109,18 @@ func NewState(cfg Config) (*State, error) {
 	if root == nil {
 		root = context.Background()
 	}
+	settings := cfg.Settings
+	if settings.ScanCount == 0 && settings.LoadedWindowCap == 0 {
+		settings = store.DefaultSettings()
+	}
 	st := &State{
 		cfg:      cfg,
+		settings: settings,
 		doc:      doc,
 		root:     root,
 		logger:   cfg.Logger,
 		sessions: map[string]*redisdb.Session{},
+		scanners: map[string]*redisdb.Scanner{},
 	}
 	equal := func(a, b []store.Profile) bool {
 		if len(a) != len(b) {
@@ -140,7 +162,30 @@ func NewState(cfg Config) (*State, error) {
 	st.draftTLS = ui.NewSignal(false)
 	st.draftSNI = ui.NewSignal("")
 	st.draftNoTLSV = ui.NewSignal(false)
+
+	st.browserFilter = ui.NewSignal("")
+	st.browserDB = ui.NewSignal("0")
+	st.browserRows = ui.NewSignalFunc([]redisdb.KeyRow{}, rowsEqual)
+	st.browserScanning = ui.NewSignal(false)
+	st.browserCapped = ui.NewSignal(false)
+	st.browserErr = ui.NewSignal("")
+	st.browserSelected = ui.NewSignal("")
+	st.browserRebind = ui.NewSignal(false)
 	return st, nil
+}
+
+// rowsEqual compares browser row snapshots so unchanged batches do not
+// wake bindings.
+func rowsEqual(a, b []redisdb.KeyRow) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // Post marshals fn onto the window's main thread. Before the window exists
@@ -242,8 +287,204 @@ func (s *State) setDraft(p store.Profile) {
 	s.draftNoTLSV.Set(p.TLS.InsecureSkipVerify)
 }
 
-// SelectProfile selects a profile row.
-func (s *State) SelectProfile(id string) { s.selectedID.Set(id) }
+// SelectProfile selects a profile row and restores its browser state.
+func (s *State) SelectProfile(id string) {
+	if s.selectedID.Get() == id {
+		return
+	}
+	s.selectedID.Set(id)
+	s.browserSelected.Set("")
+	s.browserErr.Set("")
+	s.mu.Lock()
+	sc := s.scanners[id]
+	p, _ := s.doc.Profile(id)
+	s.mu.Unlock()
+	if sc == nil {
+		s.resetBrowser(strconv.Itoa(p.DB), 0)
+		return
+	}
+	snap := sc.Snapshot()
+	s.browserDB.Set(strconv.Itoa(p.DB))
+	s.browserRows.Set(snap.Rows)
+	s.browserScanning.Set(snap.Scanning)
+	s.browserCapped.Set(snap.Capped)
+}
+
+// resetBrowser clears the browser signals; db empty keeps the current one.
+func (s *State) resetBrowser(db string, _ int) {
+	if db != "" {
+		s.browserDB.Set(db)
+	}
+	s.browserRows.Set([]redisdb.KeyRow{})
+	s.browserScanning.Set(false)
+	s.browserCapped.Set(false)
+	s.browserErr.Set("")
+	s.browserSelected.Set("")
+}
+
+// startBrowser creates the profile's scanner, resets the view and starts
+// the first scan. It runs on the main thread from the connect flow.
+func (s *State) startBrowser(id string) {
+	s.mu.Lock()
+	sess := s.sessions[id]
+	s.mu.Unlock()
+	if sess == nil {
+		return
+	}
+	p, ok := s.profile(id)
+	if !ok {
+		return
+	}
+	if _, exists := s.scanners[id]; exists {
+		return
+	}
+
+	s.browserDB.Set(strconv.Itoa(p.DB))
+	s.browserSelected.Set("")
+	s.browserErr.Set("")
+	s.browserCapped.Set(false)
+
+	sc := redisdb.NewScanner(sess, redisdb.ScannerOptions{
+		Count: s.settings.ScanCount,
+		Cap:   s.settings.LoadedWindowCap,
+	}, redisdb.ScannerEvents{
+		Rows: func(rows []redisdb.KeyRow) {
+			s.Post(func() {
+				if s.scannerFor(id) != nil {
+					s.browserRows.Set(rows)
+				}
+			})
+		},
+		Scanning: func(active bool) {
+			s.Post(func() {
+				if s.scannerFor(id) != nil {
+					s.browserScanning.Set(active)
+				}
+			})
+		},
+		Error: func(msg string) {
+			s.Post(func() {
+				if s.scannerFor(id) != nil {
+					s.browserErr.Set(msg)
+					s.logf("scan failed for %s: %s", p.Name, msg)
+				}
+			})
+		},
+		Capped: func() {
+			s.Post(func() {
+				if s.scannerFor(id) != nil {
+					s.browserCapped.Set(true)
+				}
+			})
+		},
+	})
+	s.mu.Lock()
+	// A disconnect may have raced the connect result; only keep the
+	// scanner when the session is still the live one.
+	if s.sessions[id] != sess {
+		s.mu.Unlock()
+		sc.Close()
+		return
+	}
+	s.scanners[id] = sc
+	s.mu.Unlock()
+	sc.Refresh()
+}
+
+// scannerFor returns the profile's live scanner, or nil.
+func (s *State) scannerFor(id string) *redisdb.Scanner {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.scanners[id]
+}
+
+// SetBrowserFilter debounces a new filter into the selected profile's
+// scan. The view calls it from a Watch on the filter signal.
+func (s *State) SetBrowserFilter(filter string) {
+	sc := s.scannerFor(s.selectedID.Get())
+	if sc == nil {
+		return
+	}
+	sc.SetFilter(filter)
+}
+
+// SetBrowserDB switches the selected profile's logical database and
+// restarts its scan. The rebind dials the server, so it runs off-thread.
+func (s *State) SetBrowserDB(db string) {
+	id := s.selectedID.Get()
+	sc := s.scannerFor(id)
+	if sc == nil || s.browserRebind.Get() {
+		return
+	}
+	n, err := strconv.Atoi(db)
+	if err != nil || n < 0 || n > 15 {
+		return
+	}
+	s.browserRebind.Set(true)
+	s.browserErr.Set("")
+	s.logf("switching %s to database %d", id, n)
+	go func() {
+		s.mu.Lock()
+		sess := s.sessions[id]
+		s.mu.Unlock()
+		var err error
+		if sess == nil {
+			err = errors.New("the connection is closed")
+		} else {
+			err = sess.RebindDB(n)
+		}
+		s.Post(func() {
+			s.browserRebind.Set(false)
+			if err != nil {
+				s.browserErr.Set(err.Error())
+				s.logf("db switch failed for %s: %v", id, err)
+				return
+			}
+			s.browserDB.Set(db)
+			s.browserSelected.Set("")
+			sc.Refresh()
+		})
+	}()
+}
+
+// currentDB reports the selected profile's session's logical database, or
+// 0 when nothing is open; the db selector's watch compares against it so
+// programmatic signal writes never trigger a rebind.
+func (s *State) currentDB() string {
+	s.mu.Lock()
+	sess := s.sessions[s.selectedID.Get()]
+	s.mu.Unlock()
+	if sess == nil {
+		return "0"
+	}
+	return strconv.Itoa(sess.DB())
+}
+
+// BrowserLoadMore continues the selected profile's scan from its cursor.
+func (s *State) BrowserLoadMore() {
+	sc := s.scannerFor(s.selectedID.Get())
+	if sc != nil {
+		sc.LoadMore()
+	}
+}
+
+// BrowserRefresh restarts the selected profile's scan keeping the filter.
+func (s *State) BrowserRefresh() {
+	sc := s.scannerFor(s.selectedID.Get())
+	if sc != nil {
+		sc.Refresh()
+	}
+}
+
+// BrowserPrefetch fills TYPE/TTL for the visible row range plus one
+// viewport (ADR 0004); the view calls it from an Effect on the visible
+// range.
+func (s *State) BrowserPrefetch(first, last int) {
+	sc := s.scannerFor(s.selectedID.Get())
+	if sc != nil {
+		sc.Prefetch(first, last)
+	}
+}
 
 // ConnectProfile selects the profile and opens a session when none is
 // running. Failures surface as the row's last error, stored on the profile.
@@ -282,6 +523,7 @@ func (s *State) ConnectProfile(id string) {
 			if err == nil {
 				s.logf("connected to %s (%s)", firstAddr(p), p.Name)
 				s.markConnected(id)
+				s.startBrowser(id)
 			} else {
 				s.logf("connection to %s failed: %v", firstAddr(p), err)
 				s.setConnState(id, ConnState{Status: redisdb.StatusError, Message: err.Error()})
@@ -296,13 +538,21 @@ func (s *State) DisconnectProfile(id string) {
 	s.mu.Lock()
 	sess := s.sessions[id]
 	delete(s.sessions, id)
+	sc := s.scanners[id]
+	delete(s.scanners, id)
 	s.mu.Unlock()
+	if sc != nil {
+		sc.Close()
+	}
 	if sess == nil {
 		return
 	}
 	s.logf("disconnecting from profile %s", id)
 	sess.Close()
 	s.setConnState(id, ConnState{Status: redisdb.StatusDisconnected})
+	if s.selectedID.Get() == id {
+		s.resetBrowser("", 0)
+	}
 }
 
 // DisconnectSelected closes the selected profile's session.
@@ -500,12 +750,17 @@ func (s *State) DeleteProfile(id string, confirm func() bool) {
 	s.logf("deleted profile %s", p.Name)
 }
 
-// Shutdown cancels every open session; the app calls it on quit.
+// Shutdown cancels every open session and scanner; the app calls it on quit.
 func (s *State) Shutdown() {
 	s.mu.Lock()
 	sessions := s.sessions
+	scanners := s.scanners
 	s.sessions = map[string]*redisdb.Session{}
+	s.scanners = map[string]*redisdb.Scanner{}
 	s.mu.Unlock()
+	for _, sc := range scanners {
+		sc.Close()
+	}
 	for _, sess := range sessions {
 		sess.Close()
 	}
