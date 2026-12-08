@@ -29,8 +29,18 @@ func mainPane(st *State) {
 	ui.Show(hasSelection, func() { connectedPane(st) }, func() { emptyState(st) })
 }
 
-// connectedPane is the milestone-1 placeholder for an open connection.
+// connectedPane shows the key browser for an open connection and the
+// connection's status otherwise.
 func connectedPane(st *State) {
+	connected := func() bool {
+		return st.ConnState(st.selectedID.Get()).Status == redisdb.StatusConnected
+	}
+	ui.Show(connected, func() { browserView(st) }, func() { connectionStatus(st) })
+}
+
+// connectionStatus is the pre-browser state of a selected profile:
+// connecting, failed, or disconnected.
+func connectionStatus(st *State) {
 	name := func() string {
 		if p, ok := st.profile(st.selectedID.Get()); ok {
 			return p.Name
@@ -41,8 +51,6 @@ func connectedPane(st *State) {
 	line := func() string {
 		addr := firstAddrOf(st)
 		switch c := cs(); c.Status {
-		case redisdb.StatusConnected:
-			return "Connected to " + addr + "."
 		case redisdb.StatusConnecting:
 			return "Connecting to " + addr + "…"
 		case redisdb.StatusError:
@@ -58,8 +66,6 @@ func connectedPane(st *State) {
 		switch cs().Status {
 		case redisdb.StatusError:
 			return s.Palette.Danger
-		case redisdb.StatusConnected:
-			return s.Palette.Success
 		case redisdb.StatusConnecting:
 			return s.Palette.Warning
 		default:
@@ -71,11 +77,6 @@ func connectedPane(st *State) {
 	ui.Column().Style(centered).Children(func() {
 		ui.Text(name).Style(s.Of(s.FontSize(20), s.FontWeight(s.Bold)))
 		ui.Text(line).Style(s.TextColor(lineColor))
-		ui.Show(func() bool { return cs().Status == redisdb.StatusConnected }, func() {
-			ui.Button("Disconnect").OnClick(st.DisconnectSelected)
-		})
-		ui.Text("The key browser arrives in the next milestone.").
-			Style(s.TextColor(s.Palette.TextMuted))
 	})
 }
 
