@@ -14,13 +14,13 @@ import (
 // in from the visible-range prefetch (ADR 0004); rows never block the
 // scan waiting for them.
 type KeyRow struct {
-	Name     string
-	Type     string        // "" until prefetched
-	TTL      time.Duration // second resolution; valid when TTLKnown
-	TTLKnown bool          // PTTL has been fetched
-	NoExpiry bool          // PTTL returned -1: the key persists
-	Size     int64         // bytes; valid when SizeKnown
-	SizeKnown bool         // MEMORY USAGE has been fetched
+	Name      string
+	Type      string        // "" until prefetched
+	TTL       time.Duration // second resolution; valid when TTLKnown
+	TTLKnown  bool          // PTTL has been fetched
+	NoExpiry  bool          // PTTL returned -1: the key persists
+	Size      int64         // bytes; valid when SizeKnown
+	SizeKnown bool          // MEMORY USAGE has been fetched
 }
 
 // ScannerEvents are the callbacks the scanner fires from its goroutines.

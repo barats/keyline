@@ -11,6 +11,8 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// sidebarWidthDefault is the tree sidebar's default; the window wraps it
+// in a split with 240–360 limits (round 4). Collapsed hides it entirely.
 const sidebarWidthDefault float32 = 280
 
 // The numeric scale every view draws from (design round 3).

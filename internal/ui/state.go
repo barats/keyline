@@ -526,19 +526,6 @@ func (s *State) SetBrowserDB(db string) {
 	}()
 }
 
-// currentDB reports the selected profile's session's logical database, or
-// 0 when nothing is open; the db selector's watch compares against it so
-// programmatic signal writes never trigger a rebind.
-func (s *State) currentDB() string {
-	s.mu.Lock()
-	sess := s.sessions[s.selectedID.Get()]
-	s.mu.Unlock()
-	if sess == nil {
-		return "0"
-	}
-	return strconv.Itoa(sess.DB())
-}
-
 // BrowserLoadMore continues the selected profile's scan from its cursor.
 func (s *State) BrowserLoadMore() {
 	sc := s.scannerFor(s.selectedID.Get())

@@ -9,10 +9,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// sidebarWidth is the tree sidebar's default; the window wraps it in a
-// split with 240–360 limits (round 4). Collapsed hides it entirely.
-const sidebarWidth float32 = 280
-
 // sidebar is the left pane: drag strip with the traffic lights, then the
 // connections tree (round 4), then the settings footer.
 func sidebar(st *State) {

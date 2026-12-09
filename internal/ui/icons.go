@@ -44,10 +44,6 @@ var (
 	plusSVG []byte
 	//go:embed icons/pencil.svg
 	pencilSVG []byte
-	//go:embed icons/plug.svg
-	plugSVG []byte
-	//go:embed icons/list-tree.svg
-	listTreeSVG []byte
 	//go:embed icons/rows.svg
 	rowsSVG []byte
 )
@@ -70,8 +66,6 @@ var (
 	iconCopy     = ui.MustParseSVG(copySVG)
 	iconPlus     = ui.MustParseSVG(plusSVG)
 	iconPencil   = ui.MustParseSVG(pencilSVG)
-	iconPlug     = ui.MustParseSVG(plugSVG)
-	iconListTree = ui.MustParseSVG(listTreeSVG)
 	iconRows     = ui.MustParseSVG(rowsSVG)
 )
 
