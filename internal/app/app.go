@@ -57,6 +57,7 @@ func New() (*App, error) {
 
 	state, err := ui.NewState(ui.Config{
 		ProfilesPath: profilesPath,
+		SettingsPath: settingsPath,
 		Secrets:      secrets,
 		Settings:     settings,
 		Logger:       log,
@@ -94,11 +95,21 @@ func (a *App) Run() error {
 	mygo.App.WhenReady(func() {
 		mygo.NewWindow(mygo.WindowOptions{
 			Title:     "Keyline",
-			Width:     1080,
-			Height:    680,
-			MinWidth:  720,
-			MinHeight: 480,
-			Content:   mui.View(func() { ui.Root(a.state) }),
+			Width:     1180,
+			Height:    760,
+			MinWidth:  880,
+			MinHeight: 560,
+			StateKey:  "main",
+			// Hidden title bar: the page draws its own drag strip and
+			// the traffic lights sit inset over the sidebar, as
+			// music.egoist.dev does. Vibrancy returns in the polish
+			// pass on macOS 26 if wanted; the solid warm sidebar reads
+			// the same everywhere today.
+			TitleBarStyle:        mygo.TitleBarHidden,
+			TitleBarHeight:       46,
+			TrafficLightPosition: &mygo.Point{X: 20, Y: 20},
+			BackgroundColor:      "light-dark(#ffffff, #141416)",
+			Content:              mui.View(func() { ui.Root(a.state) }),
 		})
 	})
 	return mygo.App.Run()

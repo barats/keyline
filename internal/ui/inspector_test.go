@@ -62,7 +62,7 @@ func TestInspectorOpensStringKey(t *testing.T) {
 	if st.stringEditor == nil || st.stringEditor.Buffer.String() != "hello world" {
 		t.Fatalf("string editor not seeded: %v", st.stringEditor)
 	}
-	if !tr.HasText("greeting") || !tr.HasText("STRING") {
+	if !tr.HasText("greeting") || !tr.HasText("string") {
 		t.Fatalf("header missing the key or the type badge: %v", tr.Texts())
 	}
 

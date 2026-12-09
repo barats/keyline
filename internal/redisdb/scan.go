@@ -19,6 +19,8 @@ type KeyRow struct {
 	TTL      time.Duration // second resolution; valid when TTLKnown
 	TTLKnown bool          // PTTL has been fetched
 	NoExpiry bool          // PTTL returned -1: the key persists
+	Size     int64         // bytes; valid when SizeKnown
+	SizeKnown bool         // MEMORY USAGE has been fetched
 }
 
 // ScannerEvents are the callbacks the scanner fires from its goroutines.
@@ -117,8 +119,17 @@ func NewScanner(sess *Session, opts ScannerOptions, ev ScannerEvents) *Scanner {
 }
 
 // SetFilter debounces a filter change: any in-flight batch is canceled
-// and a new full scan starts after the debounce (Tech_Design §5.1).
+// and a new full scan starts after the debounce (Tech_Design §5.1). An
+// unchanged filter is a no-op — the tabbed UI writes the remembered
+// filter back into its signal when a tab regains focus, and that must
+// not retrigger the scan the scanner already runs.
 func (sc *Scanner) SetFilter(filter string) {
+	sc.mu.Lock()
+	same := sc.filter == filter || (sc.filter == "" && filter == "")
+	sc.mu.Unlock()
+	if same {
+		return
+	}
 	sc.restart(filter, false)
 }
 
@@ -404,6 +415,7 @@ func (sc *Scanner) prefetch(targets []int, gen uint64) {
 		type metaCmd struct {
 			typ  *redis.StatusCmd
 			pttl *redis.DurationCmd
+			mem  *redis.IntCmd
 		}
 		pipe := client.Pipeline()
 		cmds := make([]metaCmd, len(group))
@@ -423,6 +435,7 @@ func (sc *Scanner) prefetch(targets []int, gen uint64) {
 			name := sc.rows[idx].Name
 			cmds[i].typ = pipe.Type(ctx, name)
 			cmds[i].pttl = pipe.PTTL(ctx, name)
+			cmds[i].mem = pipe.MemoryUsage(ctx, name)
 		}
 		sc.mu.Unlock()
 
@@ -460,6 +473,10 @@ func (sc *Scanner) prefetch(targets []int, gen uint64) {
 				default:
 					row.TTL = d.Truncate(time.Second)
 				}
+			}
+			if b, err := cmds[i].mem.Result(); err == nil && b >= 0 {
+				row.SizeKnown = true
+				row.Size = b
 			}
 			sc.rows[idx] = row
 		}

@@ -1,0 +1,366 @@
+package ui
+
+// The tabbed shell's UI-side memory, layered over the shared signals.
+// State's model keeps one visible browser keyed to the selected profile
+// (state.go) — the per-profile scanners hold every open connection's
+// rows and filter underneath. A tab is UI memory: the folder scope, the
+// remembered filter and open key, the console scrollback. Switching a
+// tab calls SelectProfile, which swaps the shared signals to that
+// profile's scanner; the tab's memory restores what the shared signals
+// cannot carry.
+
+import (
+	"strings"
+
+	"github.com/barats/keyline/internal/redisdb"
+	"github.com/barats/keyline/internal/store"
+	"github.com/egoist/mygo/ui"
+)
+
+// TabMemory is one open tab's UI-side state.
+type TabMemory struct {
+	ProfileID  string
+	Filter     string              // restored into browserFilter on focus
+	Scope      string              // client-side folder prefix on the workbench
+	OpenKey    string              // remembered across switches; re-opened on focus
+	SplitWidth *ui.Signal[float32] // browser | inspector split
+
+	lines *ui.Signal[[]ConsoleLine]
+	input *ui.Signal[string]
+}
+
+// Lines exposes the tab's console scrollback signal.
+func (t *TabMemory) Lines() *ui.Signal[[]ConsoleLine] {
+	if t.lines == nil {
+		t.lines = ui.NewSignalFunc([]ConsoleLine{}, sliceEqualLines)
+	}
+	return t.lines
+}
+
+// Input exposes the tab's console input signal.
+func (t *TabMemory) Input() *ui.Signal[string] {
+	if t.input == nil {
+		t.input = ui.NewSignal("")
+	}
+	return t.input
+}
+
+func sliceEqualLines(a, b []ConsoleLine) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// ConsoleLine is one console round-trip.
+type ConsoleLine struct {
+	Seq   int
+	Cmd   string
+	Reply string
+	IsErr bool
+}
+
+// initTabSignals wires the tab shell's signals; NewState calls it.
+func (s *State) initTabSignals() {
+	s.uiTabs = ui.NewSignalFunc([]*TabMemory{}, sliceEqualPtr)
+	s.activeTabID = ui.NewSignal("")
+	s.treeOpen = ui.NewSignalFunc(map[string]bool{}, mapEqualBool)
+	s.sidebarCollapsed = ui.NewSignal(false)
+	s.consoleOpen = ui.NewSignal(false)
+	s.consoleHeight = ui.NewSignal(float64(240))
+	s.consoleSeq = 0
+	s.dbSizes = ui.NewSignalFunc(map[string]map[int]int64{}, mapEqualNested)
+	s.memoryBytes = ui.NewSignalFunc(map[string]int64{}, func(a, b map[string]int64) bool {
+		if len(a) != len(b) {
+			return false
+		}
+		for k, v := range a {
+			if b[k] != v {
+				return false
+			}
+		}
+		return true
+	})
+	s.sidebarWidth = ui.NewSignal(sidebarWidthDefault)
+}
+
+func sliceEqualPtr(a, b []*TabMemory) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func mapEqualBool(a, b map[string]bool) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if b[k] != v {
+			return false
+		}
+	}
+	return true
+}
+
+func mapEqualNested(a, b map[string]map[int]int64) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		w, ok := b[k]
+		if !ok || len(v) != len(w) {
+			return false
+		}
+		for kk, vv := range v {
+			if w[kk] != vv {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// Tab returns the memory of an open tab, or nil.
+func (s *State) Tab(id string) *TabMemory {
+	for _, t := range s.uiTabs.Get() {
+		if t.ProfileID == id {
+			return t
+		}
+	}
+	return nil
+}
+
+// A returns the active tab's memory, or nil when the home shows.
+func (s *State) A() *TabMemory { return s.Tab(s.activeTabID.Get()) }
+
+// tabIDs lists the open tabs in order.
+func (s *State) tabIDs() []string {
+	var out []string
+	for _, t := range s.uiTabs.Get() {
+		out = append(out, t.ProfileID)
+	}
+	return out
+}
+
+// OpenTab focuses a profile's tab, opening one when needed. The whole
+// flow lives in ConnectProfile so tests and views share one entry point.
+func (s *State) OpenTab(id string) {
+	s.ConnectProfile(id)
+}
+
+// ensureTab creates the tab's UI memory when missing.
+func (s *State) ensureTab(id string) {
+	if s.Tab(id) != nil {
+		return
+	}
+	t := &TabMemory{ProfileID: id, SplitWidth: ui.NewSignal(float32(440))}
+	t.Lines() // bind the signals on the main thread
+	t.Input()
+	s.uiTabs.Set(append(s.uiTabs.Get(), t))
+}
+
+// restoreTabKey re-opens the tab's remembered key; SelectProfile closes
+// the inspector on every switch, so the key reloads from the server.
+func (s *State) restoreTabKey(t *TabMemory) {
+	if t.OpenKey == "" {
+		return
+	}
+	for _, row := range s.browserRows.Get() {
+		if row.Name == t.OpenKey {
+			s.OpenKeyRow(row)
+			return
+		}
+	}
+	t.OpenKey = ""
+}
+
+// CloseTab disconnects the profile (the saved profile stays) and focuses
+// a neighbor. Called from the tab's × and ⌘W, which confirm first.
+func (s *State) CloseTab(id string) {
+	for i, t := range s.uiTabs.Get() {
+		if t.ProfileID == id {
+			rest := append(append([]*TabMemory{}, s.uiTabs.Get()[:i]...), s.uiTabs.Get()[i+1:]...)
+			s.uiTabs.Set(rest)
+			break
+		}
+	}
+	s.DisconnectProfile(id)
+	if s.activeTabID.Get() == id {
+		next := ""
+		if ids := s.tabIDs(); len(ids) > 0 {
+			next = ids[len(ids)-1]
+			s.SelectProfile(next)
+		}
+		s.activeTabID.Set(next)
+	}
+}
+
+// CloseActiveTab closes the focused tab behind a destructive confirm.
+func (s *State) CloseActiveTab() {
+	id := s.activeTabID.Get()
+	if id == "" {
+		return
+	}
+	name := id
+	if p, ok := s.profile(id); ok {
+		name = p.Name
+	}
+	result, err := mygoDialogConfirm(
+		"Close connection", "Disconnect "+name+"?",
+		"The tab closes and the connection drops; the profile stays saved.",
+		"Disconnect")
+	if err != nil || !result {
+		return
+	}
+	s.CloseTab(id)
+}
+
+// CycleTab moves to the next (delta 1) or previous (delta -1) tab.
+func (s *State) CycleTab(delta int) {
+	ids := s.tabIDs()
+	if len(ids) < 2 {
+		return
+	}
+	cur := 0
+	for i, id := range ids {
+		if id == s.activeTabID.Get() {
+			cur = i
+			break
+		}
+	}
+	s.ConnectProfile(ids[(cur+delta+len(ids))%len(ids)])
+}
+
+// SelectTabN focuses the nth open tab (⌘1–⌘9).
+func (s *State) SelectTabN(n int) {
+	ids := s.tabIDs()
+	if n < 0 || n >= len(ids) {
+		return
+	}
+	s.ConnectProfile(ids[n])
+}
+
+// RememberFilter stores the active tab's filter as the shared signal
+// changes; the toolbar's Watch calls it.
+func (s *State) RememberFilter(filter string) {
+	if t := s.A(); t != nil {
+		t.Filter = filter
+	}
+}
+
+// RememberOpenKey stores the active tab's open key.
+func (s *State) RememberOpenKey(key string) {
+	if t := s.A(); t != nil {
+		t.OpenKey = key
+	}
+}
+
+// ToggleTree flips a tree node's expansion. Expanding a connection
+// fetches its per-database key counts once per session.
+func (s *State) ToggleTree(node string) {
+	open := s.treeOpen.Get()
+	next := make(map[string]bool, len(open)+1)
+	for k, v := range open {
+		next[k] = v
+	}
+	next[node] = !next[node]
+	s.treeOpen.Set(next)
+	if strings.HasPrefix(node, "conn:") {
+		if id := strings.TrimPrefix(node, "conn:"); next[node] {
+			s.fetchDBSizes(id)
+		}
+	}
+}
+
+// sessionFor returns the profile's live session, or nil.
+func (s *State) sessionFor(id string) *redisdb.Session {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sessions[id]
+}
+
+// fetchDBSizes fills the tree's per-database counts off-thread.
+func (s *State) fetchDBSizes(id string) {
+	s.mu.Lock()
+	sess := s.sessions[id]
+	p, _ := s.doc.Profile(id)
+	s.mu.Unlock()
+	if sess == nil {
+		return
+	}
+	dbs := []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}
+	go func() {
+		sizes, err := sess.DBSizes(sess.Context(), dbs)
+		s.Post(func() {
+			if s.sessionFor(id) == nil {
+				return
+			}
+			next := make(map[string]map[int]int64, len(s.dbSizes.Get())+1)
+			for k, v := range s.dbSizes.Get() {
+				next[k] = v
+			}
+			if err != nil {
+				// Partial results still show; the error is quiet —
+				// the tree falls back to dashes per node.
+				s.logf("db sizes for %s: %v", p.Name, err)
+			}
+			next[id] = sizes
+			s.dbSizes.Set(next)
+		})
+	}()
+}
+
+// DBCount reports a tree node's cached key count; ok is false before
+// the fetch lands.
+func (s *State) DBCount(pid string, db int) (int64, bool) {
+	m := s.dbSizes.Get()[pid]
+	if m == nil {
+		return 0, false
+	}
+	n, ok := m[db]
+	return n, ok
+}
+
+// MemoryOf reports the profile's used-memory bytes from the INFO fetch
+// at connect; 0 until it lands.
+func (s *State) MemoryOf(id string) int64 { return s.memoryBytes.Get()[id] }
+
+// SetThemeOverride pins light or dark, or follows the system again, and
+// persists the choice.
+func (s *State) SetThemeOverride(v string) {
+	s.settings.Theme = v
+	s.themeOverride.Set(v)
+	if err := store.SaveSettings(s.settingsPath, s.settings); err != nil {
+		s.logf("saving settings failed: %v", err)
+	}
+}
+
+// SaveSettingsFields applies fn to the settings and persists them.
+func (s *State) SaveSettingsFields(fn func(*store.Settings)) {
+	fn(&s.settings)
+	if err := store.SaveSettings(s.settingsPath, s.settings); err != nil {
+		s.logf("saving settings failed: %v", err)
+	}
+}
+
+// ToggleConsole opens or closes the console drawer.
+func (s *State) ToggleConsole() {
+	s.consoleOpen.Set(!s.consoleOpen.Get())
+}
+
+// CloseNewKey closes the create-key panel.
+func (s *State) CloseNewKey() {
+	s.createPanelOpen.Set(false)
+	s.CancelCreateKey()
+}

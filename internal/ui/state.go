@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/barats/keyline/internal/redisdb"
 	"github.com/barats/keyline/internal/store"
@@ -39,6 +40,9 @@ type TestState struct {
 type Config struct {
 	// ProfilesPath is where profiles.json lives.
 	ProfilesPath string
+	// SettingsPath is where settings.json lives; empty keeps defaults
+	// in memory only.
+	SettingsPath string
 	// Secrets is the secret service (ADR 0002).
 	Secrets *store.Secrets
 	// Settings holds the tunables (scan count, window cap); zero takes
@@ -55,11 +59,12 @@ type Config struct {
 // run on the main thread (view handlers) and marshal goroutine results back
 // through the window context.
 type State struct {
-	cfg      Config
-	settings store.Settings
-	doc      *store.Document
-	root     context.Context
-	logger   redisdb.Logger
+	cfg          Config
+	settings     store.Settings
+	settingsPath string
+	doc          *store.Document
+	root         context.Context
+	logger       redisdb.Logger
 
 	// ctx is the window context, captured by the root view for Post.
 	ctx *ui.Context
@@ -128,6 +133,25 @@ type State struct {
 	editDraft        *ui.Signal[string]
 	splitWidth       *ui.Signal[float32] // browser | inspector split
 
+	// Tab shell (the new UI): UI memory per open tab over the shared
+	// signals, plus the tree, console and theme surfaces.
+	createPanelOpen *ui.Signal[bool]
+	settingsWin     interface {
+		Show()
+		Hide()
+	}
+	uiTabs           *ui.Signal[[]*TabMemory]
+	activeTabID      *ui.Signal[string]
+	treeOpen         *ui.Signal[map[string]bool]
+	sidebarCollapsed *ui.Signal[bool]
+	sidebarWidth     *ui.Signal[float32]
+	consoleOpen      *ui.Signal[bool]
+	consoleHeight    *ui.Signal[float64]
+	consoleSeq       int
+	dbSizes          *ui.Signal[map[string]map[int]int64]
+	memoryBytes      *ui.Signal[map[string]int64]
+	themeOverride    *ui.Signal[string]
+
 	// Connection editor signals.
 	editorOpen  *ui.Signal[bool]
 	editingID   *ui.Signal[string] // "" = a new connection
@@ -160,14 +184,19 @@ func NewState(cfg Config) (*State, error) {
 		settings = store.DefaultSettings()
 	}
 	st := &State{
-		cfg:      cfg,
-		settings: settings,
-		doc:      doc,
-		root:     root,
-		logger:   cfg.Logger,
-		sessions: map[string]*redisdb.Session{},
-		scanners: map[string]*redisdb.Scanner{},
+		cfg:          cfg,
+		settings:     settings,
+		settingsPath: cfg.SettingsPath,
+		doc:          doc,
+		root:         root,
+		logger:       cfg.Logger,
+		sessions:     map[string]*redisdb.Session{},
+		scanners:     map[string]*redisdb.Scanner{},
 	}
+	st.initTabSignals()
+	st.themeOverride = ui.NewSignal(settings.Theme)
+	st.createPanelOpen = ui.NewSignal(false)
+	st.settingsWin = nil
 	equal := func(a, b []store.Profile) bool {
 		if len(a) != len(b) {
 			return false
@@ -536,13 +565,21 @@ func (s *State) BrowserPrefetch(first, last int) {
 	}
 }
 
-// ConnectProfile selects the profile and opens a session when none is
-// running. Failures surface as the row's last error, stored on the profile.
+// ConnectProfile opens (or focuses) the profile's tab and starts a
+// session when none is running. Failures surface as the row's last
+// error, stored on the profile.
 func (s *State) ConnectProfile(id string) {
-	s.selectedID.Set(id)
+	s.ensureTab(id)
+	s.activeTabID.Set(id)
 	s.mu.Lock()
 	_, open := s.sessions[id]
 	s.mu.Unlock()
+	s.SelectProfile(id)
+	t := s.Tab(id)
+	if t != nil {
+		s.browserFilter.Set(t.Filter)
+		s.restoreTabKey(t)
+	}
 	if open {
 		return
 	}
@@ -622,6 +659,41 @@ func (s *State) markConnected(id string) {
 	if err := s.refresh(); err != nil {
 		s.logf("saving profiles.json failed: %v", err)
 	}
+	s.fetchMemory(id)
+}
+
+// fetchMemory reads used_memory off-thread for the header's memory chip.
+func (s *State) fetchMemory(id string) {
+	sess := s.sessionFor(id)
+	if sess == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(sess.Context(), 5*time.Second)
+		defer cancel()
+		info, err := sess.Client().Info(ctx, "memory").Result()
+		used := int64(0)
+		if err == nil {
+			for _, line := range strings.Split(info, "\r\n") {
+				if strings.HasPrefix(line, "used_memory:") {
+					if n, err := strconv.ParseInt(strings.TrimPrefix(line, "used_memory:"), 10, 64); err == nil {
+						used = n
+					}
+				}
+			}
+		}
+		s.Post(func() {
+			if s.sessionFor(id) == nil {
+				return
+			}
+			next := make(map[string]int64, len(s.memoryBytes.Get())+1)
+			for k, v := range s.memoryBytes.Get() {
+				next[k] = v
+			}
+			next[id] = used
+			s.memoryBytes.Set(next)
+		})
+	}()
 }
 
 func (s *State) markFailed(id string, msg string) {

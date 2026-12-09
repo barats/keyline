@@ -6,8 +6,9 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Lucide type glyphs for Redis key types (Tech_Design §8). Icons parse
-// once outside the views and inherit the text color.
+// Lucide stroke icons, 24×24 viewBox, currentColor. The type glyphs come
+// from the existing ui package's set; the shell icons are hand-kept in
+// the same style (stroke 2, round caps and joins).
 var (
 	//go:embed icons/type.svg
 	typeSVG []byte
@@ -25,21 +26,56 @@ var (
 	keySVG []byte
 	//go:embed icons/search.svg
 	searchSVG []byte
+	//go:embed icons/terminal.svg
+	terminalSVG []byte
+	//go:embed icons/settings.svg
+	settingsSVG []byte
+	//go:embed icons/x.svg
+	xSVG []byte
+	//go:embed icons/refresh.svg
+	refreshSVG []byte
+	//go:embed icons/chevron-right.svg
+	chevronRightSVG []byte
+	//go:embed icons/chevron-down.svg
+	chevronDownSVG []byte
+	//go:embed icons/copy.svg
+	copySVG []byte
+	//go:embed icons/plus.svg
+	plusSVG []byte
+	//go:embed icons/pencil.svg
+	pencilSVG []byte
+	//go:embed icons/plug.svg
+	plugSVG []byte
+	//go:embed icons/list-tree.svg
+	listTreeSVG []byte
+	//go:embed icons/rows.svg
+	rowsSVG []byte
 )
 
 var (
-	iconString = ui.MustParseSVG(typeSVG)
-	iconHash   = ui.MustParseSVG(hashSVG)
-	iconList   = ui.MustParseSVG(listSVG)
-	iconSet    = ui.MustParseSVG(layersSVG)
-	iconZSet   = ui.MustParseSVG(zsetSVG)
-	iconStream = ui.MustParseSVG(streamSVG)
-	iconKey    = ui.MustParseSVG(keySVG)
-	iconSearch = ui.MustParseSVG(searchSVG)
+	iconString   = ui.MustParseSVG(typeSVG)
+	iconHash     = ui.MustParseSVG(hashSVG)
+	iconList     = ui.MustParseSVG(listSVG)
+	iconSet      = ui.MustParseSVG(layersSVG)
+	iconZSet     = ui.MustParseSVG(zsetSVG)
+	iconStream   = ui.MustParseSVG(streamSVG)
+	iconKey      = ui.MustParseSVG(keySVG)
+	iconSearch   = ui.MustParseSVG(searchSVG)
+	iconTerminal = ui.MustParseSVG(terminalSVG)
+	iconSettings = ui.MustParseSVG(settingsSVG)
+	iconX        = ui.MustParseSVG(xSVG)
+	iconRefresh  = ui.MustParseSVG(refreshSVG)
+	iconChevronR = ui.MustParseSVG(chevronRightSVG)
+	iconChevronD = ui.MustParseSVG(chevronDownSVG)
+	iconCopy     = ui.MustParseSVG(copySVG)
+	iconPlus     = ui.MustParseSVG(plusSVG)
+	iconPencil   = ui.MustParseSVG(pencilSVG)
+	iconPlug     = ui.MustParseSVG(plugSVG)
+	iconListTree = ui.MustParseSVG(listTreeSVG)
+	iconRows     = ui.MustParseSVG(rowsSVG)
 )
 
-// typeGlyph maps a Redis type to its icon; unknown and not-yet-prefetched
-// types show the generic key glyph (ADR 0004 placeholder).
+// typeGlyph maps a Redis type to its icon.
 func typeGlyph(redisType string) *ui.SVG {
 	switch redisType {
 	case "string":

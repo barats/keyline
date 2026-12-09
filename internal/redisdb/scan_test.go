@@ -2,6 +2,7 @@ package redisdb
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -554,4 +555,64 @@ func TestScannerPrefetchViewportWidensSingleRow(t *testing.T) {
 		}
 		return filled >= 100
 	}, "single-row prefetch did not widen to the viewport block")
+}
+
+// TestScannerSizePrefetch: the visible-range prefetch fills MEMORY USAGE
+// alongside TYPE and PTTL.
+func TestScannerSizePrefetch(t *testing.T) {
+	mr := miniredis.RunT(t)
+	if err := mr.Set("k", strings.Repeat("x", 300)); err != nil {
+		t.Fatal(err)
+	}
+	s := connectedSession(t, mr)
+	ev, log := newLog()
+	sc := NewScanner(s, ScannerOptions{}, *ev)
+	defer sc.Close()
+
+	sc.Refresh()
+	waitFor(t, log.settled, "scan did not settle")
+	sc.Prefetch(0, 1)
+	waitFor(t, func() bool {
+		rows := log.lastRows()
+		return len(rows) == 1 && rows[0].SizeKnown && rows[0].Size > 0
+	}, "size never prefetched")
+}
+
+// TestScannerSetFilterDedupe: writing the same filter again must not
+// restart the scan — the tabbed UI writes a remembered filter back when
+// a tab regains focus, and that must not retrigger the scan the scanner
+// already runs.
+func TestScannerSetFilterDedupe(t *testing.T) {
+	mr := miniredis.RunT(t)
+	for _, k := range []string{"user:1", "user:2", "session:9"} {
+		if err := mr.Set(k, "v"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := connectedSession(t, mr)
+	ev, log := newLog()
+	sc := NewScanner(s, ScannerOptions{}, *ev)
+	defer sc.Close()
+
+	sc.SetFilter("user:*")
+	waitFor(t, log.settled, "filtered scan did not settle")
+	updates := log.rowUpdates()
+
+	sc.SetFilter("user:*") // identical to the running filter: no restart
+	// A full debounce period with no new row updates proves the dedupe.
+	time.Sleep(450 * time.Millisecond)
+	if log.rowUpdates() != updates {
+		t.Fatalf("identical SetFilter restarted the scan: %d -> %d updates", updates, log.rowUpdates())
+	}
+
+	sc.SetFilter("session:*") // a real change restarts, debounced
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		rows := log.lastRows()
+		if len(rows) == 1 && rows[0].Name == "session:9" {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("changed filter did not restart")
 }
