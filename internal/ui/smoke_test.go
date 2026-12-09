@@ -47,6 +47,22 @@ func newTester(st *State) *ui.Tester {
 	return ui.NewTester(func() { Root(st) }, 1080, 680)
 }
 
+// waitClickable pumps frames until the labeled element sits inside the
+// window: the connection sheet slides in with a spring, so its buttons
+// need a moment before a click lands.
+func waitClickable(t *testing.T, tr *ui.Tester, label string) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		tr.Frame()
+		if rect, ok := tr.Find(label); ok && rect.X >= 0 && rect.X+rect.W <= 1080 {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("%q never became clickable", label)
+}
+
 // eventually pumps frames until cond holds, so goroutine results posted
 // through the window context surface.
 func eventually(t *testing.T, tr *ui.Tester, cond func() bool, msg string) {
@@ -70,11 +86,11 @@ func TestRootRendersEmptyState(t *testing.T) {
 	if !tr.HasText("Connections") {
 		t.Fatalf("sidebar header missing: %v", tr.Texts())
 	}
-	if !tr.HasText("Welcome to Keyline") {
+	if !tr.HasText("Add your first connection") {
 		t.Fatalf("welcome state missing: %v", tr.Texts())
 	}
-	if !tr.HasText("New Connection") {
-		t.Fatal("New Connection call to action missing")
+	if !tr.HasText("Add connection") {
+		t.Fatal("Add connection call to action missing")
 	}
 }
 
@@ -83,7 +99,7 @@ func TestEditorSaveProfileAndSidebar(t *testing.T) {
 	tr := newTester(st)
 	defer tr.Close()
 
-	if err := tr.Click("New Connection"); err != nil {
+	if err := tr.Click("Add connection"); err != nil {
 		t.Fatalf("open editor: %v", err)
 	}
 	tr.Frame()
@@ -94,12 +110,13 @@ func TestEditorSaveProfileAndSidebar(t *testing.T) {
 	st.draftName.Set("local")
 	st.draftAddr.Set("127.0.0.1:6379")
 	st.draftPass.Set("s3cret")
+	waitClickable(t, tr, "Save")
 	if err := tr.Click("Save"); err != nil {
 		t.Fatalf("save: %v", err)
 	}
 	tr.Frame()
 
-	if tr.HasText("Import URI") {
+	if st.editorOpen.Get() {
 		t.Fatal("editor stayed open after save")
 	}
 	if !tr.HasText("local") {
@@ -124,11 +141,12 @@ func TestImportURIFillsForm(t *testing.T) {
 	tr := newTester(st)
 	defer tr.Close()
 
-	if err := tr.Click("New Connection"); err != nil {
+	if err := tr.Click("Add connection"); err != nil {
 		t.Fatalf("open editor: %v", err)
 	}
 	st.draftURI.Set("rediss://alice:s3cret@redis.internal:7000/3")
-	if err := tr.Click("Import"); err != nil {
+	waitClickable(t, tr, "Import URI")
+	if err := tr.Click("Import URI"); err != nil {
 		t.Fatalf("import: %v", err)
 	}
 	tr.Frame()
@@ -158,9 +176,10 @@ func TestEditorValidation(t *testing.T) {
 	tr := newTester(st)
 	defer tr.Close()
 
-	if err := tr.Click("New Connection"); err != nil {
+	if err := tr.Click("Add connection"); err != nil {
 		t.Fatalf("open editor: %v", err)
 	}
+	waitClickable(t, tr, "Save")
 	if err := tr.Click("Save"); err != nil {
 		t.Fatalf("save empty: %v", err)
 	}
@@ -172,6 +191,7 @@ func TestEditorValidation(t *testing.T) {
 	st.draftName.Set("x")
 	st.draftAddr.Set("127.0.0.1:6379")
 	st.draftDB.Set("20")
+	waitClickable(t, tr, "Save")
 	if err := tr.Click("Save"); err != nil {
 		t.Fatal(err)
 	}
@@ -200,14 +220,14 @@ func TestConnectFlow(t *testing.T) {
 		return st.ConnState(p.ID).Status == redisdb.StatusConnected
 	}, "profile did not connect")
 
-	// The browser replaces the placeholder: db selector and disconnect
-	// live in the toolbar and header. (TextInput placeholders do not
-	// appear in the tester's text capture.)
-	if !tr.HasText("Database") {
-		t.Fatalf("browser toolbar missing: %v", tr.Texts())
-	}
+	// The browser replaces the placeholder: disconnect lives in the
+	// header, the db in the bottom strip. (TextInput placeholders do
+	// not appear in the tester's text capture.)
 	if !tr.HasText("Disconnect") {
 		t.Fatal("disconnect button missing")
+	}
+	if !tr.HasText("DB 0") {
+		t.Fatalf("db indicator missing: %v", tr.Texts())
 	}
 
 	// The successful connect is persisted.
@@ -469,7 +489,7 @@ func TestBrowserEmptyKeyspaceState(t *testing.T) {
 	connectTestProfile(t, st, tr, p)
 
 	eventually(t, tr, func() bool {
-		return tr.HasText("Database 0 is empty")
+		return tr.HasText("Nothing in DB 0")
 	}, "empty keyspace state missing")
 }
 
@@ -569,7 +589,7 @@ func TestBrowserDbSwitch(t *testing.T) {
 		return st.browserDB.Get() == "1" && len(rows) == 0 && !st.browserRebind.Get()
 	}, "db switch did not complete")
 	eventually(t, tr, func() bool {
-		return tr.HasText("Database 1 is empty")
+		return tr.HasText("Nothing in DB 1")
 	}, "db 1 empty state missing")
 }
 

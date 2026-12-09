@@ -264,3 +264,74 @@ func TestConnection(ctx context.Context, p store.Profile, password string) error
 	}
 	return nil
 }
+
+// Do runs one arbitrary command against the session's connection and
+// returns the raw reply. The console uses it behind the dangerous-
+// command gate; callers format the reply for display.
+func (s *Session) Do(ctx context.Context, args ...any) (any, error) {
+	if len(args) == 0 {
+		return nil, errors.New("empty command")
+	}
+	return s.Client().Do(ctx, args...).Result()
+}
+
+// DBSizes reports DBSIZE for each requested logical database, dialing a
+// short-lived client per database with the session's own options and
+// credentials. The tree's DB nodes show these counts; fetching runs off
+// the UI thread and caches in the caller. Cluster servers have one
+// keyspace: the session's own database answers for every index.
+func (s *Session) DBSizes(ctx context.Context, dbs []int) (map[int]int64, error) {
+	s.mu.Lock()
+	client, password, p := s.client, s.password, s.profile
+	s.mu.Unlock()
+	if client == nil {
+		return nil, errors.New("session is not connected")
+	}
+	cluster := p.Mode == store.ModeCluster
+	out := make(map[int]int64, len(dbs))
+	errs := make([]error, len(dbs))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 4)
+	for i, db := range dbs {
+		if cluster {
+			// SELECT does not exist in cluster mode; the one keyspace
+			// answers through the live client.
+			n, err := client.DBSize(ctx).Result()
+			if err != nil {
+				errs[i] = err
+				continue
+			}
+			out[db] = n
+			continue
+		}
+		wg.Add(1)
+		go func(i, db int) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			opts, err := Options(p, password)
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			opts.DB = db
+			opts.DialTimeout = 3 * time.Second
+			opts.ReadTimeout = 3 * time.Second
+			one := redis.NewClient(opts)
+			defer func() { _ = one.Close() }()
+			n, err := one.DBSize(ctx).Result()
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			out[db] = n
+		}(i, db)
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return out, err
+		}
+	}
+	return out, nil
+}

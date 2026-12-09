@@ -25,9 +25,9 @@ import (
 // String view modes (Tech_Design §6: raw / pretty-JSON / hex in
 // ui/editor). Hex is read-only: binary bytes edited as text corrupt.
 const (
-	StringModeRaw  = "raw"
-	StringModeJSON = "json"
-	StringModeHex  = "hex"
+	StringModeRaw     = "raw"
+	StringModeJSON    = "json"
+	StringModeHex     = "hex"
 	streamPlaceholder = "Stream editing arrives in 0.2 — the entry count shows above."
 )
 
@@ -1371,4 +1371,3 @@ func hexdump(data []byte) string {
 	}
 	return out.String()
 }
-

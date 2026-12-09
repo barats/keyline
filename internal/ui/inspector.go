@@ -1,151 +1,122 @@
 package ui
 
 import (
-	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/barats/keyline/internal/redisdb"
-	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
 
-// The inspector pane (Tech_Design §6, §8): header chrome with the key
-// name, type, encoding, memory usage and a live TTL countdown, then the
-// per-type editor. Hashes and sorted sets render as sortable tables;
-// the string editor is ui/editor with raw / JSON / hex views.
+// The inspector pane (Tech_Design §6): header chrome with the key name,
+// type pill, meta line and a live TTL countdown, then the per-type
+// editor. Every action goes through State's model (inspector_state.go).
 
-// stringModes are the string editor's view modes (Tech_Design §6).
-var stringModes = []string{"raw", "json", "hex"}
-
-var typeNouns = map[string]string{
-	"hash":   "fields",
-	"list":   "elements",
-	"set":    "members",
-	"zset":   "members",
-	"stream": "entries",
-}
-
-// inspectorPane hosts the inspector beside the browser in a split, or
-// alone when a key is closed (the composition lives in browserPane).
+// inspectorPane hosts the inspector beside the browser in a split.
 func inspectorPane(st *State) {
-	// Keyboard map fixed at the inspector milestone (Tech_Design §9):
-	// Esc closes the editor, and copy-key / copy-value stay reachable
-	// while it is open.
-	ui.Shortcut(0, ui.KeyEscape, st.CloseInspector)
-	ui.Shortcut(ui.Cmd|ui.Alt, ui.KeyC, st.CopyInspectorValue)
-	ui.Shortcut(ui.Cmd|ui.Alt, ui.KeyK, st.CopyInspectorKey)
+	// The editor's per-type views re-sort their rows whenever the sort
+	// order changes (Tech_Design §6).
+	ui.Effect(func() {
+		st.hashRows.Set(sortedHash(st.inspectorWin.Get().Hash, st.hashSort.Get()))
+	})
+	ui.Effect(func() {
+		st.zsetRows.Set(sortedZSet(st.inspectorWin.Get().ZSet, st.zsetSort.Get()))
+	})
+	ui.Effect(func() {
+		st.listRows.Set(st.inspectorWin.Get().List)
+	})
+	ui.Effect(func() {
+		st.setRows.Set(st.inspectorWin.Get().Set)
+	})
 
-	ui.Show(func() bool { return st.inspectorCreate.Get() && st.inspectorKey.Get() == "" },
-		func() { createKeyView(st) },
-		func() { inspectorView(st) })
-}
-
-// inspectorView is the open key's pane.
-func inspectorView(st *State) {
-	ui.Column().Style(s.Of(s.Width(s.Fill), s.Height(s.Fill))).Children(func() {
+	ui.Column().Style(s.Of(
+		s.Width(s.Fill), s.Height(s.Fill),
+		s.Background(appPalette.bg),
+	)).Children(func() {
 		inspectorHeader(st)
-
-		ui.Show(func() bool { return st.inspectorOpErr.Get() != "" }, func() {
-			ui.Text(st.inspectorOpErr).
-				Style(s.Of(s.TextColor(s.Palette.Danger), s.FontSize(12), s.PaddingX(12)))
-		})
-
-		ui.Show(func() bool { return st.inspectorErr.Get() != "" }, func() {
-			ui.Column().Style(s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(10))).Children(func() {
-				ui.Text(st.inspectorErr).Style(s.Of(s.TextColor(s.Palette.Danger), s.MaxWidth(520), s.Wrap(true)))
-				ui.Button("Try again").OnClick(func() {
-					st.OpenKeyRow(redisdb.KeyRow{Name: st.inspectorKey.Get(), Type: st.inspectorType.Get()})
-				})
-			})
-		})
-
-		ui.Show(func() bool {
-			return st.inspectorErr.Get() == "" && st.inspectorMeta.Get().Missing && !st.inspectorCreate.Get()
-		}, func() {
-			ui.Column().Style(s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(10))).Children(func() {
-				ui.Text("This key no longer exists.").Style(s.FontWeight(s.Bold))
-				ui.Text("It was deleted by another client, or it expired.").
-					Style(s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted)))
-				ui.Button("Close").OnClick(st.CloseInspector)
-			})
-		})
-
-		ui.Show(func() bool {
-			return st.inspectorErr.Get() == "" && !st.inspectorMeta.Get().Missing
-		}, func() { inspectorEditor(st) })
+		hairline(false)
+		inspectorEditor(st)
 	})
 }
 
-// inspectorHeader lays out the key name, the meta line and the actions.
+// inspectorHeader: pill, copyable key name, meta line, actions.
 func inspectorHeader(st *State) {
-	missing := func() bool { return st.inspectorMeta.Get().Missing && !st.inspectorCreate.Get() }
-	ui.Column().Style(s.Of(s.Width(s.Fill), s.Gap(6), s.Padding(12, 12, 8))).Children(func() {
+	ui.Column().Style(s.Of(
+		s.Width(s.Fill), s.Gap(8),
+		s.Padding(12, 14, 10, 14),
+	)).Children(func() {
 		ui.Row().Style(s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(8))).Children(func() {
-			ui.Icon(typeGlyph(st.inspectorType.Get())).Style(s.Of(s.Width(16), s.Height(16)))
-			ui.Text(st.inspectorKey).
-				Style(s.Of(s.FontSize(15), s.FontWeight(s.Bold), s.Grow(1), s.NoWrap(true)))
-			ui.Show(st.inspectorLoading, func() { ui.Spinner() })
-			ui.Button("Close").OnClick(st.CloseInspector)
+			ui.Icon(func() *ui.SVG { return typeGlyph(st.inspectorType.Get()) }).Style(s.Of(
+				s.Width(14), s.Height(14), s.TextColor(appPalette.muted),
+			))
+			ui.Text(st.inspectorKey).Style(s.Of(
+				s.FontSize(fontUI), s.FontWeight(s.Semibold),
+				s.Grow(1), s.MinWidth(0), s.NoWrap(true),
+			))
+			ui.Show(st.inspectorLoading.Get, func() { ui.Spinner().Style(s.Height(14)) })
+			iconButton(iconCopy, 13, "Copy key", st.CopyInspectorKey)
+			iconButton(iconX, 13, "Close inspector", st.CloseInspector)
 		})
 
 		ui.Row().Style(s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(8))).Children(func() {
-			// Both lines read signals, so their closures keep them live
-			// as the meta lands and the TTL ticks.
-			ui.Text(func() string { return inspectorTypeBadge(st) }).
-				Style(s.Of(s.FontSize(11), s.TextColor(s.Palette.TextMuted)))
-			ui.Text(func() string { return inspectorMetaLine(st) }).
-				Style(s.Of(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.Grow(1), s.NoWrap(true)))
+			ui.Show(func() bool { return st.inspectorType.Get() != "" }, func() {
+				typePill(func() string { return st.inspectorType.Get() }())
+			})
+			ui.Text(func() string { return metaLine(st) }).Style(s.Of(
+				s.Font("monospace"), s.FontSize(fontFine),
+				s.TextColor(appPalette.muted),
+				s.Grow(1), s.MinWidth(0), s.NoWrap(true),
+			))
 		})
 
-		ui.Show(func() bool { return !missing() }, func() {
-			inspectorActions(st)
-			ui.Show(st.renameOpen, func() { renameForm(st) })
-			ui.Show(st.ttlEditOpen, func() { ttlForm(st) })
+		ui.Row().Style(s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(4))).Children(func() {
+			quietButton("Rename…", st.OpenRename)
+			quietButton("TTL…", st.OpenTTLEdit)
+			ui.Spacer().Style(s.Grow(1))
+			quietDanger("Delete", func() { confirmDeleteKey(st) })
+		})
+
+		ui.Show(st.renameOpen.Get, renameForm(st))
+		ui.Show(st.ttlEditOpen.Get, ttlForm(st))
+		ui.Show(func() bool { return st.inspectorOpErr.Get() != "" }, func() {
+			ui.Text(st.inspectorOpErr).Style(s.Of(
+				s.FontSize(fontSmall), s.TextColor(dangerColor),
+			))
 		})
 	})
 }
 
-// inspectorTypeBadge renders the key's type, or a placeholder while the
-// meta loads.
-func inspectorTypeBadge(st *State) string {
-	typ := st.inspectorType.Get()
-	if typ == "" {
-		return "…"
-	}
-	return strings.ToUpper(typ)
-}
-
-// inspectorMetaLine composes the encoding · memory · size · TTL line.
-func inspectorMetaLine(st *State) string {
-	meta := st.inspectorMeta.Get()
-	if st.inspectorCreate.Get() && meta.Total < 0 {
-		return "New key — the first edit creates it."
-	}
+// metaLine composes encoding · memory · size · TTL countdown.
+func metaLine(st *State) string {
+	m := st.inspectorMeta.Get()
 	var parts []string
-	if meta.Encoding != "" {
-		parts = append(parts, meta.Encoding)
+	if m.Encoding != "" {
+		parts = append(parts, m.Encoding)
 	}
-	if meta.MemoryUsage >= 0 {
-		parts = append(parts, formatBytes(meta.MemoryUsage))
+	if m.MemoryUsage >= 0 {
+		parts = append(parts, formatBytes(m.MemoryUsage))
 	}
-	if meta.Total >= 0 {
-		if meta.Type == "string" {
-			parts = append(parts, formatBytes(meta.Total))
-		} else {
-			parts = append(parts, fmt.Sprintf("%s %s", commaCount(int(meta.Total)), typeNouns[meta.Type]))
+	if m.Total >= 0 {
+		switch m.Type {
+		case "string":
+			parts = append(parts, formatBytes(m.Total))
+		case "hash":
+			parts = append(parts, commaCount(m.Total)+" "+plural(m.Total, "field"))
+		case "list":
+			parts = append(parts, commaCount(m.Total)+" "+plural(m.Total, "element"))
+		case "set", "zset":
+			parts = append(parts, commaCount(m.Total)+" "+plural(m.Total, "member"))
+		case "stream":
+			parts = append(parts, commaCount(m.Total)+" "+plural(m.Total, "entry"))
 		}
 	}
-	if meta.TTLKnown {
-		if meta.NoExpiry {
+	if m.TTLKnown {
+		if m.NoExpiry {
 			parts = append(parts, "no expiry")
-		} else {
-			left := st.ttlLeft.Get()
-			if left == "" {
-				left = formatCountdown(int64(meta.TTL.Seconds()))
-			}
+		} else if left := st.ttlLeft.Get(); left != "" {
 			parts = append(parts, "expires in "+left)
 		}
 	}
@@ -155,452 +126,417 @@ func inspectorMetaLine(st *State) string {
 	return strings.Join(parts, " · ")
 }
 
-// inspectorActions is the header's action row.
-func inspectorActions(st *State) {
-	ui.Row().Style(s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(6))).Children(func() {
-		ui.Button("Copy value").OnClick(st.CopyInspectorValue)
-		ui.Button("Copy key").OnClick(st.CopyInspectorKey)
-		ui.Button("Rename…").OnClick(st.OpenRename)
-		ui.Button("TTL…").OnClick(st.OpenTTLEdit)
-		ui.Spacer().Style(s.Grow(1))
-		danger := ui.Button("Delete").OnClick(func() { confirmDeleteKey(st) })
-		danger.Style(s.TextColor(s.Palette.Danger))
-	})
-}
-
-// renameForm renames the open key (RENAME behind an EXISTS check).
-func renameForm(st *State) {
-	ui.Row().Style(s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.PaddingTop(4))).Children(func() {
-		ui.TextInput(st.renameDraft).
-			Placeholder("New key name").
-			OnSubmit(st.RenameCurrentKey).
-			Style(s.Of(s.Grow(1), s.MaxWidth(420)))
-		ui.PrimaryButton("Rename").OnClick(st.RenameCurrentKey)
-		ui.Button("Cancel").OnClick(st.CancelRename)
-	})
-}
-
-// ttlForm sets or clears the key's TTL (EXPIRE / PERSIST).
-func ttlForm(st *State) {
-	hasTTL := func() bool {
-		meta := st.inspectorMeta.Get()
-		return meta.TTLKnown && !meta.NoExpiry
-	}
-	ui.Row().Style(s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.PaddingTop(4))).Children(func() {
-		ui.TextInput(st.ttlDraft).
-			Placeholder("300, 90s, 5m, 2d").
-			OnSubmit(st.SetKeyTTL).
-			Style(s.Of(s.Grow(1), s.MaxWidth(220)))
-		ui.PrimaryButton("Set TTL").OnClick(st.SetKeyTTL)
-		ui.Show(hasTTL, func() { ui.Button("Clear TTL").OnClick(st.ClearKeyTTL) })
-		ui.Button("Cancel").OnClick(st.CancelTTLEdit)
-	})
-}
-
-// --- per-type editors ---------------------------------------------------
-
-// inspectorEditor switches on the key's type.
-func inspectorEditor(st *State) {
-	ui.Show(func() bool { return st.inspectorLoading.Get() }, func() {
-		ui.Column().Style(s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(10))).Children(func() {
-			ui.Spinner()
-			ui.Text("Loading value…").Style(s.TextColor(s.Palette.TextMuted))
+// renameForm and ttlForm are the inline action forms.
+func renameForm(st *State) func() {
+	return func() {
+		ui.Row().Style(s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(8))).Children(func() {
+			ui.TextInput(st.renameDraft).Placeholder("New key name").OnSubmit(st.RenameCurrentKey).
+				Style(s.Of(s.Grow(1), s.MinWidth(40)))
+			primaryButton("Rename", st.RenameCurrentKey)
+			quietButton("Cancel", st.CancelRename)
 		})
-	}, func() {
-		ui.Show(func() bool { return st.inspectorType.Get() == "string" }, func() { stringEditorView(st) })
-		ui.Show(func() bool { return st.inspectorType.Get() == "hash" }, func() { hashEditorView(st) })
-		ui.Show(func() bool { return st.inspectorType.Get() == "list" }, func() { listEditorView(st) })
-		ui.Show(func() bool { return st.inspectorType.Get() == "set" }, func() { setEditorView(st) })
-		ui.Show(func() bool { return st.inspectorType.Get() == "zset" }, func() { zsetEditorView(st) })
-		ui.Show(func() bool { return st.inspectorType.Get() == "stream" }, func() { streamEditorView(st) })
-	})
+	}
 }
 
-// stringEditorView is the string value in ui/editor with the mode
+func ttlForm(st *State) func() {
+	return func() {
+		ui.Row().Style(s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(8))).Children(func() {
+			ui.TextInput(st.ttlDraft).Placeholder("300, 90s, 5m, 2d").OnSubmit(st.SetKeyTTL).
+				Style(s.Of(s.Grow(1), s.MaxWidth(220), s.MinWidth(60)))
+			primaryButton("Set TTL", st.SetKeyTTL)
+			quietButton("Clear", st.ClearKeyTTL)
+			quietButton("Cancel", st.CancelTTLEdit)
+		})
+	}
+}
+
+// inspectorEditor shows the per-type editor. The type arrives with the
+// async metadata (the row's prefetch only seeds the header), so the
+// editors mount reactively — a build-time switch would bake in the
+// empty type and never recover.
+func inspectorEditor(st *State) {
+	ui.Show(func() bool { return st.inspectorLoading.Get() && !st.inspectorCreate.Get() }, func() {
+		emptyState("Loading value…", "", nil)
+	})
+	ui.Show(func() bool {
+		return st.inspectorMeta.Get().Missing && !st.inspectorCreate.Get() && !st.inspectorLoading.Get()
+	}, func() {
+		emptyState(
+			"This key no longer exists.",
+			"It was deleted by another client, or it expired.",
+			nil,
+		)
+	})
+	ui.Show(func() bool { return st.inspectorType.Get() == "string" }, func() { stringEditor(st) })
+	ui.Show(func() bool { return st.inspectorType.Get() == "hash" }, func() { hashEditor(st) })
+	ui.Show(func() bool { return st.inspectorType.Get() == "list" }, func() { listEditor(st) })
+	ui.Show(func() bool { return st.inspectorType.Get() == "set" }, func() { setEditor(st) })
+	ui.Show(func() bool { return st.inspectorType.Get() == "zset" }, func() { zsetEditor(st) })
+	ui.Show(func() bool { return st.inspectorType.Get() == "stream" }, func() { streamEditor(st) })
+}
+
+// --- string ---------------------------------------------------------------
+
+// stringEditor is the value in ui/editor with the raw / json / hex
 // toolbar above it (Tech_Design §6).
-func stringEditorView(st *State) {
-	ui.Show(func() bool { return st.stringEditor != nil }, func() {
-		ui.Row().Style(s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Padding(8, 12))).Children(func() {
-			ui.Select(st.stringMode, stringModes).Label("View")
+func stringEditor(st *State) {
+	strIdx := ui.NewSignal(0)
+	ui.Watch(st.stringMode.Get, func(m, _ string) {
+		strIdx.Set(map[string]int{StringModeRaw: 0, StringModeJSON: 1, StringModeHex: 2}[m])
+	})
+
+	ui.Column().Style(s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch))).Children(func() {
+		ui.Row().Style(s.Of(
+			s.Width(s.Fill), s.Height(36),
+			s.Padding(0, 14, 0, 14), s.Align(s.Center), s.Gap(8),
+		)).Children(func() {
+			ui.Box().Children(func() {
+				segmented(strIdx, []string{"Raw", "JSON", "Hex"}, func(i int) {
+					st.SetStringMode([]string{StringModeRaw, StringModeJSON, StringModeHex}[i])
+				})
+			})
 			ui.Show(func() bool { return st.stringNote.Get() != "" }, func() {
-				ui.Text(st.stringNote).
-					Style(s.Of(s.FontSize(11), s.TextColor(s.Palette.Warning), s.Grow(1)))
+				ui.Text(st.stringNote).Style(s.Of(
+					s.FontSize(fontFine), s.TextColor(appPalette.muted), s.Grow(1),
+				))
 			})
 			ui.Spacer().Style(s.Grow(1))
-			ui.Show(func() bool { return st.stringMode.Get() != "hex" }, func() {
-				ui.PrimaryButton("Save").OnClick(st.SaveStringValue)
+			ui.Show(func() bool { return st.stringMode.Get() != StringModeHex }, func() {
+				primaryButton("Save", st.SaveStringValue)
 			})
 		})
-		editor.View(st.stringEditor).Style(s.Of(s.Width(s.Fill), s.Height(s.Fill)))
+		ui.Show(func() bool { return st.stringEditor != nil }, func() {
+			editor.View(st.stringEditor).Style(s.Of(s.Width(s.Fill), s.Height(s.Fill)))
+		})
 	})
 }
 
-// hashEditorView is the hash's sortable field table with the add form,
-// the selected-field editor and load-more (Tech_Design §6).
-func hashEditorView(st *State) {
-	// A selection fills the edit form; writing it back is a no-op when
-	// the value is unchanged.
-	ui.Watch(st.inspectorSel.Get, func(sel, _ string) { st.SelectInspectorEntry(sel) })
-	// The table's rows re-sort whenever the window or the sort changes.
-	ui.Effect(func() {
-		st.hashRows.Set(sortedHash(st.inspectorWin.Get().Hash, st.hashSort.Get()))
+// --- collection editors ----------------------------------------------------
+
+// editorColumn is the shared editor shell: add row, view, selection
+// strip, window footer.
+func editorColumn(addRow, view, selStrip, foot func()) {
+	ui.Column().Style(s.Of(
+		s.Width(s.Fill), s.Height(s.Fill), s.Gap(8), s.PaddingX(14),
+	)).Children(func() {
+		addRow()
+		view()
+		selStrip()
+		foot()
 	})
+}
 
-	ui.Column().Style(s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Gap(8), s.PaddingX(12))).Children(func() {
-		ui.Row().Style(s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(8))).Children(func() {
-			ui.TextInput(st.addA).Placeholder("Field").Style(s.Of(s.Width(180)))
-			ui.TextInput(st.addB).Placeholder("Value").Style(s.Of(s.Grow(1), s.MaxWidth(420)))
-			ui.PrimaryButton("Add field").OnClick(st.AddHashField)
-		})
+// selStripStyle is the shared look of the selection edit strip.
+func selStrip() ui.Element {
+	return ui.Row().Style(s.Of(
+		s.Width(s.Fill), s.Align(s.Center), s.Gap(8),
+		s.Padding(6), s.Radius(radiusPane),
+		s.Background(appPalette.subtle),
+	))
+}
 
-		ui.Show(func() bool { return len(st.inspectorWin.Get().Hash) == 0 }, func() {
-			inspectorEmpty(st, "This hash is empty — add the first field above.")
-		}, func() {
+func hashEditor(st *State) {
+	editing := ui.NewMemo(func() string { return st.inspectorSel.Get() })
+	ui.Watch(st.inspectorSel.Get, func(sel, _ string) { st.SelectInspectorEntry(sel) })
+	editorColumn(
+		func() {
+			ui.Row().Style(s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(8))).Children(func() {
+				ui.TextInput(st.addA).Placeholder("Field").Style(s.Of(s.Width(160)))
+				ui.TextInput(st.addB).Placeholder("Value").Style(s.Of(s.Grow(1), s.MinWidth(60)))
+				primaryButton("Add field", st.AddHashField)
+			})
+		},
+		func() {
 			ui.Table(st.hashRows,
 				func(e redisdb.HashEntry) string { return e.Field },
 				[]ui.TableColumn{
-					{Title: "Field", ID: "field", Sortable: true, Width: 260},
-					{Title: "Value", ID: "value", Sortable: true},
+					{Title: "Field", ID: "field", Width: 220},
+					{Title: "Value", ID: "value"},
 				},
 				func(e redisdb.HashEntry, col int) {
 					switch col {
 					case 0:
-						ui.Text(e.Field)
+						ui.Text(e.Field).Style(s.FontSize(fontSmall))
 					case 1:
-						ui.Text(e.Value).Style(s.TextColor(s.Palette.TextMuted))
+						ui.Text(e.Value).Style(s.Of(
+							s.Font("monospace"), s.FontSize(fontSmall),
+							s.TextColor(appPalette.muted),
+						))
 					}
 				}).
-				Sort(st.hashSort).
 				Select(st.inspectorSel).
-				RowHeight(26).
+				RowHeight(rowHeight).
 				Style(s.Of(s.Width(s.Fill), s.Grow(1)))
-			inspectorFooter(st)
-		})
-
-		ui.Show(func() bool { return st.inspectorSel.Get() != "" }, func() {
-			ui.Row().Style(s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(8))).Children(func() {
-				ui.Text(func() string { return "Field " + st.inspectorSel.Get() }).
-					Style(s.Of(s.FontWeight(s.Bold), s.NoWrap(true)))
-				ui.TextInput(st.editDraft).Placeholder("Value").Style(s.Of(s.Grow(1), s.MaxWidth(420)))
-				ui.PrimaryButton("Save").OnClick(st.SaveSelectedHashField)
-				ui.Button("Delete field").OnClick(st.DeleteSelectedHashField).
-					Style(s.TextColor(s.Palette.Danger))
+		},
+		func() {
+			ui.Show(func() bool { return editing.Get() != "" }, func() {
+				strip := selStrip()
+				strip.Children(func() {
+					ui.Text(func() string { return "Field " + editing.Get() }).Style(s.Of(
+						s.FontSize(fontSmall), s.FontWeight(s.Semibold), s.NoWrap(true),
+					))
+					ui.TextInput(st.editDraft).Placeholder("Value").
+						Style(s.Of(s.Grow(1), s.MinWidth(60)))
+					primaryButton("Save", st.SaveSelectedHashField)
+					quietDanger("Delete field", st.DeleteSelectedHashField)
+				})
 			})
-		})
-	})
+		},
+		func() { inspectorFooter(st, "field") },
+	)
 }
 
-// listEditorView is the list's index/value rows with the edit, push,
-// pop and remove actions (Tech_Design §6).
-func listEditorView(st *State) {
+func listEditor(st *State) {
+	editing := ui.NewMemo(func() string { return st.inspectorSel.Get() })
 	ui.Watch(st.inspectorSel.Get, func(sel, _ string) { st.SelectInspectorEntry(sel) })
-	ui.Effect(func() {
-		st.listRows.Set(st.inspectorWin.Get().List)
-	})
-
-	ui.Column().Style(s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Gap(8), s.PaddingX(12))).Children(func() {
-		ui.Row().Style(s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(8))).Children(func() {
-			ui.TextInput(st.addA).Placeholder("Value").Style(s.Of(s.Grow(1), s.MaxWidth(420)))
-			ui.Button("Push head").OnClick(func() { st.ListPush(true) })
-			ui.PrimaryButton("Push tail").OnClick(func() { st.ListPush(false) })
-			ui.Button("Pop head").OnClick(func() { st.ListPop(true) })
-			ui.Button("Pop tail").OnClick(func() { st.ListPop(false) })
-		})
-
-		ui.Show(func() bool { return len(st.inspectorWin.Get().List) == 0 }, func() {
-			inspectorEmpty(st, "This list is empty — push the first element above.")
-		}, func() {
+	editorColumn(
+		func() {
+			ui.Row().Style(s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(8))).Children(func() {
+				ui.TextInput(st.addA).Placeholder("Value").Style(s.Of(s.Grow(1), s.MinWidth(60)))
+				quietButton("Push head", func() { st.ListPush(true) })
+				primaryButton("Push tail", func() { st.ListPush(false) })
+			})
+		},
+		func() {
 			ui.List(st.listRows,
-				func(e redisdb.ListEntry) string { return strconv.Itoa(e.Index) },
-				func(e redisdb.ListEntry, row ui.ListRow) {
-					ui.Row().Style(s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Gap(8))).Children(func() {
-						ui.Text(strconv.Itoa(e.Index)).Style(s.Of(
-							s.Width(48), s.TextColor(s.Palette.TextMuted), s.FontSize(11),
+				func(e redisdb.ListEntry) string { return strconvItoa(e.Index) },
+				func(e redisdb.ListEntry, _ ui.ListRow) {
+					ui.Row().Style(s.Of(
+						s.Width(s.Fill), s.Height(s.Fill),
+						s.Align(s.Center), s.Gap(10), s.PaddingX(6),
+					)).Children(func() {
+						ui.Text(strconvItoa(e.Index)).Style(s.Of(
+							s.Font("monospace"), s.FontSize(fontFine),
+							s.TextColor(appPalette.faint), s.Width(44),
+							s.TextAlign(s.End),
 						))
-						ui.Text(e.Value).Style(s.Grow(1))
+						ui.Text(e.Value).Style(s.Of(
+							s.Font("monospace"), s.FontSize(fontSmall),
+							s.Grow(1), s.MinWidth(0), s.NoWrap(true),
+						))
 					})
 				}).
-				RowHeight(26).
+				RowHeight(rowHeight).
 				Select(st.inspectorSel).
+				SelectionColor(selectionTint).
 				RowLabel(func(e redisdb.ListEntry) string { return e.Value }).
 				Style(s.Of(s.Width(s.Fill), s.Grow(1)))
-			inspectorFooter(st)
-		})
-
-		ui.Show(func() bool { return st.inspectorSel.Get() != "" }, func() {
-			ui.Row().Style(s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(8))).Children(func() {
-				ui.Text(func() string { return "Index " + st.inspectorSel.Get() }).
-					Style(s.Of(s.FontWeight(s.Bold), s.NoWrap(true)))
-				ui.TextInput(st.editDraft).Placeholder("Value").Style(s.Of(s.Grow(1), s.MaxWidth(420)))
-				ui.PrimaryButton("Save").OnClick(st.SaveSelectedListIndex)
-				ui.Button("Remove element").OnClick(st.ListRemoveSelected).
-					Style(s.TextColor(s.Palette.Danger))
+		},
+		func() {
+			ui.Show(func() bool { return editing.Get() != "" }, func() {
+				strip := selStrip()
+				strip.Children(func() {
+					ui.Text(func() string { return "Index " + editing.Get() }).Style(s.Of(
+						s.FontSize(fontSmall), s.FontWeight(s.Semibold), s.NoWrap(true),
+					))
+					ui.TextInput(st.editDraft).Placeholder("Value").
+						Style(s.Of(s.Grow(1), s.MinWidth(60)))
+					primaryButton("Save", st.SaveSelectedListIndex)
+					quietDanger("Remove", st.ListRemoveSelected)
+				})
 			})
-		})
-	})
+		},
+		func() { inspectorFooter(st, "element") },
+	)
 }
 
-// setEditorView is the set's member rows with add and remove
-// (Tech_Design §6).
-func setEditorView(st *State) {
-	ui.Effect(func() {
-		st.setRows.Set(st.inspectorWin.Get().Set)
-	})
-
-	ui.Column().Style(s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Gap(8), s.PaddingX(12))).Children(func() {
-		ui.Row().Style(s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(8))).Children(func() {
-			ui.TextInput(st.addA).Placeholder("Member").
-				OnSubmit(st.SetAddMember).
-				Style(s.Of(s.Grow(1), s.MaxWidth(420)))
-			ui.PrimaryButton("Add member").OnClick(st.SetAddMember)
-		})
-
-		ui.Show(func() bool { return len(st.inspectorWin.Get().Set) == 0 }, func() {
-			inspectorEmpty(st, "This set is empty — add the first member above.")
-		}, func() {
+func setEditor(st *State) {
+	editing := ui.NewMemo(func() string { return st.inspectorSel.Get() })
+	editorColumn(
+		func() {
+			ui.Row().Style(s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(8))).Children(func() {
+				ui.TextInput(st.addA).Placeholder("Member").OnSubmit(st.SetAddMember).
+					Style(s.Of(s.Grow(1), s.MinWidth(60)))
+				primaryButton("Add member", st.SetAddMember)
+			})
+		},
+		func() {
 			ui.List(st.setRows,
-				func(member string) string { return member },
-				func(member string, _ ui.ListRow) {
-					ui.Row().Style(s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.PaddingX(4))).Children(func() {
-						ui.Text(member).Style(s.Grow(1))
+				func(m string) string { return m },
+				func(m string, _ ui.ListRow) {
+					ui.Row().Style(s.Of(
+						s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.PaddingX(6),
+					)).Children(func() {
+						ui.Text(m).Style(s.Of(
+							s.Font("monospace"), s.FontSize(fontSmall),
+							s.Grow(1), s.MinWidth(0), s.NoWrap(true),
+						))
 					})
 				}).
-				RowHeight(26).
+				RowHeight(rowHeight).
 				Select(st.inspectorSel).
-				RowLabel(func(member string) string { return member }).
+				SelectionColor(selectionTint).
+				RowLabel(func(m string) string { return m }).
 				Style(s.Of(s.Width(s.Fill), s.Grow(1)))
-			inspectorFooter(st)
-		})
-
-		ui.Show(func() bool { return st.inspectorSel.Get() != "" }, func() {
-			ui.Row().Style(s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(8))).Children(func() {
-				ui.Text("Selected member").Style(s.FontWeight(s.Bold))
-				ui.Text(st.inspectorSel).Style(s.Of(s.Grow(1), s.NoWrap(true)))
-				ui.Button("Remove member").OnClick(st.SetRemoveSelected).
-					Style(s.TextColor(s.Palette.Danger))
+		},
+		func() {
+			ui.Show(func() bool { return editing.Get() != "" }, func() {
+				strip := selStrip()
+				strip.Children(func() {
+					ui.Text(editing).Style(s.Of(
+						s.Font("monospace"), s.FontSize(fontSmall), s.Grow(1), s.MinWidth(0), s.NoWrap(true),
+					))
+					quietDanger("Remove member", st.SetRemoveSelected)
+				})
 			})
-		})
-	})
+		},
+		func() { inspectorFooter(st, "member") },
+	)
 }
 
-// zsetEditorView is the sorted set's score/member table with add,
-// score edit and remove (Tech_Design §6); rows sort by score.
-func zsetEditorView(st *State) {
+func zsetEditor(st *State) {
+	editing := ui.NewMemo(func() string { return st.inspectorSel.Get() })
 	ui.Watch(st.inspectorSel.Get, func(sel, _ string) { st.SelectInspectorEntry(sel) })
-	ui.Effect(func() {
-		st.zsetRows.Set(sortedZSet(st.inspectorWin.Get().ZSet, st.zsetSort.Get()))
-	})
-
-	ui.Column().Style(s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Gap(8), s.PaddingX(12))).Children(func() {
-		ui.Row().Style(s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(8))).Children(func() {
-			ui.TextInput(st.addA).Placeholder("Member").Style(s.Of(s.Grow(1), s.MaxWidth(300)))
-			ui.TextInput(st.addB).Placeholder("Score").Style(s.Of(s.Width(120)))
-			ui.PrimaryButton("Add member").OnClick(func() { st.ZSetAddMember(st.addA.Get(), st.addB.Get()) })
-		})
-
-		ui.Show(func() bool { return len(st.inspectorWin.Get().ZSet) == 0 }, func() {
-			inspectorEmpty(st, "This sorted set is empty — add the first member above.")
-		}, func() {
+	editorColumn(
+		func() {
+			ui.Row().Style(s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(8))).Children(func() {
+				ui.TextInput(st.addA).Placeholder("Member").Style(s.Of(s.Grow(1), s.MinWidth(60)))
+				ui.TextInput(st.addB).Placeholder("Score").Style(s.Of(s.Width(110)))
+				primaryButton("Add member", func() { st.ZSetAddMember(st.addA.Get(), st.addB.Get()) })
+			})
+		},
+		func() {
 			ui.Table(st.zsetRows,
 				func(e redisdb.ZSetEntry) string { return e.Member },
 				[]ui.TableColumn{
-					{Title: "Score", ID: "score", Sortable: true, Width: 140},
-					{Title: "Member", ID: "member", Sortable: true},
+					{Title: "Score", ID: "score", Width: 120},
+					{Title: "Member", ID: "member"},
 				},
 				func(e redisdb.ZSetEntry, col int) {
 					switch col {
 					case 0:
-						ui.Text(formatScore(e.Score)).Style(s.TextColor(s.Palette.TextMuted))
+						ui.Text(formatScore(e.Score)).Style(s.Of(
+							s.Font("monospace"), s.FontSize(fontSmall),
+							s.TextColor(appPalette.muted),
+						))
 					case 1:
-						ui.Text(e.Member)
+						ui.Text(e.Member).Style(s.FontSize(fontSmall))
 					}
 				}).
 				Sort(st.zsetSort).
 				Select(st.inspectorSel).
-				RowHeight(26).
+				RowHeight(rowHeight).
 				Style(s.Of(s.Width(s.Fill), s.Grow(1)))
-			inspectorFooter(st)
-		})
-
-		ui.Show(func() bool { return st.inspectorSel.Get() != "" }, func() {
-			ui.Row().Style(s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(8))).Children(func() {
-				ui.Text(func() string { return "Member " + st.inspectorSel.Get() }).
-					Style(s.Of(s.FontWeight(s.Bold), s.NoWrap(true)))
-				ui.TextInput(st.editDraft).Placeholder("Score").Style(s.Of(s.Width(160)))
-				ui.PrimaryButton("Update score").OnClick(func() {
-					st.ZSetAddMember(st.inspectorSel.Get(), st.editDraft.Get())
+		},
+		func() {
+			ui.Show(func() bool { return editing.Get() != "" }, func() {
+				strip := selStrip()
+				strip.Children(func() {
+					ui.Text(func() string { return "Member " + editing.Get() }).Style(s.Of(
+						s.FontSize(fontSmall), s.FontWeight(s.Semibold), s.NoWrap(true),
+					))
+					ui.TextInput(st.editDraft).Placeholder("Score").Style(s.Of(s.Width(160)))
+					primaryButton("Update score", func() {
+						st.ZSetAddMember(st.inspectorSel.Get(), st.editDraft.Get())
+					})
+					quietDanger("Remove", st.ZSetRemoveSelected)
 				})
-				ui.Button("Remove member").OnClick(st.ZSetRemoveSelected).
-					Style(s.TextColor(s.Palette.Danger))
 			})
-		})
-	})
+		},
+		func() { inspectorFooter(st, "member") },
+	)
 }
 
-// streamEditorView is the 0.2 placeholder (Tech_Design §6).
-func streamEditorView(st *State) {
-	ui.Column().Style(s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(8))).Children(func() {
-		ui.Text(streamPlaceholder).Style(s.TextColor(s.Palette.TextMuted))
-	})
-}
-
-// inspectorEmpty is a collection's empty window.
-func inspectorEmpty(st *State, message string) {
-	ui.Column().Style(s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(8))).Children(func() {
-		ui.Text(message).Style(s.TextColor(s.Palette.TextMuted))
-	})
-}
-
-// windowLength reports how many entries the window holds.
-func windowLength(w redisdb.ValueWindow) int {
-	switch w.Type {
-	case "hash":
-		return len(w.Hash)
-	case "list":
-		return len(w.List)
-	case "set":
-		return len(w.Set)
-	case "zset":
-		return len(w.ZSet)
-	default:
-		return 0
-	}
+// streamEditor is the designed read-only stream view; stream editing
+// arrives in 0.2, and the meta line already shows the entry count.
+func streamEditor(st *State) {
+	emptyState(
+		"Streams arrive in 0.2",
+		"XADD, XRANGE and the entry table are designed; the meta line above already shows the entry count.",
+		nil,
+	)
 }
 
 // inspectorFooter is the loaded-window line under the collection views.
-func inspectorFooter(st *State) {
+func inspectorFooter(st *State, noun string) {
+	w := st.inspectorWin.Get()
 	ui.Show(func() bool {
-		w := st.inspectorWin.Get()
-		return w.HasMore || w.Total > int64(windowLength(w))
+		return w.HasMore || w.Total > 0
 	}, func() {
 		ui.Row().Style(s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(8))).Children(func() {
 			ui.Text(func() string {
-				w := st.inspectorWin.Get()
-				return fmt.Sprintf("Showing %s of %s %s",
-					commaCount(windowLength(w)), commaCount(int(max(w.Total, 0))), typeNouns[w.Type])
-			}).Style(s.Of(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.Grow(1)))
-			ui.Show(func() bool { return st.inspectorWin.Get().HasMore }, func() {
+				return commaCount(w.Total) + " " + plural(w.Total, noun)
+			}).Style(s.Of(
+				s.Font("monospace"), s.FontSize(fontFine),
+				s.TextColor(appPalette.faint), s.Grow(1),
+			))
+			ui.Show(func() bool { return w.HasMore }, func() {
 				ui.Show(func() bool { return !st.inspectorLoading.Get() }, func() {
-					ui.Button("Load more").OnClick(st.InspectorLoadMore)
+					quietButton("Load more", st.InspectorLoadMore)
 				}, func() {
-					ui.Spinner()
+					ui.Spinner().Style(s.Height(12))
 				})
 			})
 		})
 	})
-}
-
-// --- create-key flow ----------------------------------------------------
-
-// createKeyView is the type chooser before the minimal editor
-// (Tech_Design §6): name and type, then the inspector opens on the new
-// key and the first edit creates it.
-func createKeyView(st *State) {
-	ui.Column().Style(s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(10))).Children(func() {
-		ui.Text("New key").Style(s.Of(s.FontSize(18), s.FontWeight(s.Bold)))
-		ui.Text("The first edit creates it on the server.").
-			Style(s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted)))
-
-		ui.Column().Style(s.Of(s.Width(380), s.Gap(8))).Children(func() {
-			ui.Field("Key name", func() {
-				ui.TextInput(st.createName).
-					Placeholder("e.g. session:12345").
-					OnSubmit(st.ConfirmCreateKey)
-			})
-			ui.Field("Type", func() {
-				ui.Select(st.createType, []string{"string", "hash", "list", "set", "zset"})
-			}).Description("Streams arrive in 0.2.")
-			ui.Show(func() bool { return st.createErr.Get() != "" }, func() {
-				ui.Text(st.createErr).Style(s.Of(s.TextColor(s.Palette.Danger), s.FontSize(12)))
-			})
-			ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(8))).Children(func() {
-				ui.PrimaryButton("Create").OnClick(st.ConfirmCreateKey)
-				ui.Button("Cancel").OnClick(st.CancelCreateKey)
-			})
-		})
-	})
-}
-
-// --- dialogs ------------------------------------------------------------
-
-// confirmLoadAnyway is the size guard's dialog (ADR 0005): the reported
-// size is over the threshold, loading is the user's call.
-func confirmLoadAnyway(name string, meta redisdb.ValueMeta) bool {
-	var size string
-	if meta.Type == "string" {
-		size = formatBytes(meta.Total)
-	} else {
-		size = fmt.Sprintf("%s %s", commaCount(int(meta.Total)), typeNouns[meta.Type])
-	}
-	result, err := mygo.Dialog.Message(mygo.MessageOptions{
-		Type:          mygo.MessageWarning,
-		Title:         "Large value",
-		Message:       "Load " + name + " anyway?",
-		Detail:        fmt.Sprintf("This %s reports %s, over the large-value threshold. Loading it may take a while.", meta.Type, size),
-		Buttons:       []string{"Load anyway", "Cancel"},
-		DefaultButton: 1,
-		CancelButton:  1,
-	})
-	return err == nil && result.Button == 0
-}
-
-// confirmDiscardStringEdits guards the mode switch, which reloads the
-// saved value and drops edits.
-func confirmDiscardStringEdits(mode string) bool {
-	result, err := mygo.Dialog.Message(mygo.MessageOptions{
-		Type:          mygo.MessageWarning,
-		Title:         "Switch view",
-		Message:       "Switch to the " + mode + " view?",
-		Detail:        "Switching views reloads the saved value; unsaved edits are discarded.",
-		Buttons:       []string{"Switch", "Cancel"},
-		DefaultButton: 1,
-		CancelButton:  1,
-	})
-	return err == nil && result.Button == 0
 }
 
 // confirmDeleteKey asks before UNLINK (ADR 0005), honoring the
 // confirm-on-delete setting, and deletes the open or selected key.
 func confirmDeleteKey(st *State) {
-	name := st.inspectorKey.Get()
-	if name == "" {
-		name = st.browserSelected.Get()
+	key := st.inspectorKey.Get()
+	if key == "" {
+		key = st.browserSelected.Get()
 	}
-	if name == "" {
+	if key == "" {
 		return
 	}
 	if st.settings.ConfirmDelete {
-		result, err := mygo.Dialog.Message(mygo.MessageOptions{
-			Type:               mygo.MessageWarning,
-			Title:              "Delete key",
-			Message:            "Delete " + name + "?",
-			Detail:             "UNLINK removes the key from the server. This cannot be undone.",
-			Buttons:            []string{"Delete", "Cancel"},
-			DefaultButton:      1,
-			CancelButton:       1,
-			DestructiveButtons: []int{0},
-		})
-		if err != nil || result.Button != 0 {
+		ok, err := mygoDialogConfirm(
+			"Delete key", "Delete "+key+"?",
+			"UNLINK removes the key from the server. This cannot be undone.",
+			"Delete")
+		if err != nil || !ok {
 			return
 		}
 	}
 	st.DeleteCurrentKey()
+	st.ctx.Toast("Key deleted")
 }
 
-// --- format helpers -----------------------------------------------------
-
-// formatBytes renders a byte count compactly.
-func formatBytes(n int64) string {
+// formatTTLRow renders a workbench row's TTL; unknown stays blank.
+func formatTTLRow(k redisdb.KeyRow) string {
 	switch {
-	case n < 0:
+	case !k.TTLKnown:
 		return ""
-	case n < 1024:
-		return fmt.Sprintf("%d B", n)
-	case n < 1<<20:
-		return fmt.Sprintf("%.1f KB", float64(n)/1024)
-	case n < 1<<30:
-		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
+	case k.NoExpiry:
+		return "∞"
+	case k.TTL <= 0:
+		return "gone"
+	case k.TTL < time.Minute:
+		return strconv.FormatInt(int64(k.TTL.Seconds()), 10) + "s"
+	case k.TTL < time.Hour:
+		return strconv.FormatInt(int64(k.TTL.Minutes()), 10) + "m"
+	case k.TTL < 24*time.Hour:
+		return strconv.FormatInt(int64(k.TTL.Hours()), 10) + "h"
 	default:
-		return fmt.Sprintf("%.1f GB", float64(n)/(1<<30))
+		return strconv.FormatInt(int64(k.TTL.Hours()/24), 10) + "d"
 	}
+}
+
+// formatSizeRow renders a row's prefetched size; unknown stays blank.
+func formatSizeRow(k redisdb.KeyRow) string {
+	if !k.SizeKnown {
+		return ""
+	}
+	return formatBytes(k.Size)
+}
+
+// setTabScope scopes the workbench list to a folder prefix.
+func (s *State) setTabScope(pid, scope string) {
+	if t := s.Tab(pid); t != nil {
+		t.Scope = scope
+	}
+}
+
+// currentDBFor reports the session's current logical database, or the
+// profile's saved one when nothing is open.
+func (s *State) currentDBFor(id string) int {
+	if sess := s.sessionFor(id); sess != nil {
+		return sess.DB()
+	}
+	if p, ok := s.profile(id); ok {
+		return p.DB
+	}
+	return 0
 }
