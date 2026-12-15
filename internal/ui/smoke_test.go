@@ -630,3 +630,35 @@ func TestBrowserShortcutKFocusesFilter(t *testing.T) {
 		t.Fatal("⌘K did not focus the filter field")
 	}
 }
+
+// Settings changes apply live: a running scanner picks up the new scan
+// count and window cap without a reconnect (Tech_Design §13).
+func TestSettingsApplyToRunningScanner(t *testing.T) {
+	mr := miniredis.RunT(t)
+	st, _ := newTestState(t)
+	tr := newTester(st)
+	defer tr.Close()
+
+	p := store.NewProfile("local")
+	p.Addrs = []string{mr.Addr()}
+	connectTestProfile(t, st, tr, p)
+
+	sc := st.scanners[p.ID]
+	if sc == nil {
+		t.Fatal("no scanner for the connected profile")
+	}
+
+	st.SaveSettingsFields(func(set *store.Settings) {
+		set.ScanCount = 42
+		set.LoadedWindowCap = 1234
+	})
+	if got := sc.Count(); got != 42 {
+		t.Fatalf("running scanner count = %d, want 42", got)
+	}
+	if got := sc.Cap(); got != 1234 {
+		t.Fatalf("running scanner cap = %d, want 1234", got)
+	}
+	if st.settings.ScanCount != 42 || st.settings.LoadedWindowCap != 1234 {
+		t.Fatalf("settings = %+v, want the saved values", st.settings)
+	}
+}

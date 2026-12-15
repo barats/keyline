@@ -47,13 +47,13 @@ func Root(st *State) {
 		}
 	})
 	// Tab keyboard (design round 4) and the browser's delete shortcut.
+	// The menu-covered bindings (⌘N, ⌘R, ⌘J, ⌘,) live in the menu bar.
 	ui.Shortcut(ui.Cmd, ui.KeyW, st.CloseActiveTab)
 	ui.Shortcut(ui.Ctrl, ui.KeyTab, func() { st.CycleTab(1) })
 	for i := range 9 {
 		n := i
 		ui.Shortcut(ui.Cmd, ui.Key1+ui.Key(n), func() { st.SelectTabN(n) })
 	}
-	ui.Shortcut(ui.Cmd, ui.KeyComma, func() { openSettings(st) })
 	ui.Shortcut(ui.Cmd, ui.KeyBackspace, func() { confirmDeleteKey(st) })
 
 	root := ui.Row().Style(s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)))

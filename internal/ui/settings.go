@@ -13,6 +13,10 @@ import (
 )
 
 // openSettings shows the settings window, creating it on first use.
+// OpenSettings shows the settings window (the ⌘, shortcut and the menu
+// item land here).
+func (s *State) OpenSettings() { openSettings(s) }
+
 func openSettings(st *State) {
 	if st.settingsWin != nil {
 		st.settingsWin.Show()

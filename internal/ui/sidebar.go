@@ -432,7 +432,7 @@ func sidebarFooter(st *State) {
 		s.Padding(0, 12, 0, 12), s.Align(s.Center), s.Gap(8),
 	)).Children(func() {
 		ui.Spacer().Style(s.Grow(1))
-		ui.Text(appVersion).Style(s.Of(
+		ui.Text(Version).Style(s.Of(
 			s.FontSize(10), s.TextColor(appPalette.faint),
 		))
 		iconButton(iconSettings, 14, "Settings", func() { openSettings(st) })

@@ -317,6 +317,63 @@ func TestScannerCapStopsAndBanners(t *testing.T) {
 	}
 }
 
+func TestScannerSetCountAndCapLive(t *testing.T) {
+	mr := miniredis.RunT(t)
+	for i := 0; i < 100; i++ {
+		if err := mr.Set(fmt.Sprintf("k:%03d", i), "v"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := connectedSession(t, mr)
+	ev, log := newLog()
+	sc := NewScanner(s, ScannerOptions{Count: 10, Cap: 30}, *ev)
+	defer sc.Close()
+
+	sc.Refresh()
+	waitFor(t, log.settled, "first capped scan did not settle")
+	if got := len(log.lastRows()); got != 30 {
+		t.Fatalf("rows = %d, want the cap of 30", got)
+	}
+	if log.cappedCount() == 0 {
+		t.Fatal("cap banner did not fire")
+	}
+
+	// Raising the cap live lets the next scan load further. Drive
+	// load-more as the browser's EndReached does until the new cap
+	// stops the cursor: the second capped emission marks it. settled()
+	// can pass before the batch starts, so the loop only fires
+	// LoadMore when the scanner actually waits for a page.
+	sc.SetCap(60)
+	if got := sc.Cap(); got != 60 {
+		t.Fatalf("Cap() = %d, want 60", got)
+	}
+	sc.Refresh()
+	deadline := time.Now().Add(3 * time.Second)
+	for log.cappedCount() < 2 && time.Now().Before(deadline) {
+		if log.settled() && sc.hasCursorNow() {
+			sc.LoadMore()
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	if log.cappedCount() < 2 {
+		t.Fatal("second scan did not reach the raised cap")
+	}
+	if got := len(log.lastRows()); got != 60 {
+		t.Fatalf("rows = %d, want the raised cap of 60", got)
+	}
+
+	// Zero and negative updates keep the configured count.
+	sc.SetCount(0)
+	sc.SetCount(-5)
+	if got := sc.Count(); got != 10 {
+		t.Fatalf("Count() = %d, want the original 10", got)
+	}
+	sc.SetCount(20)
+	if got := sc.Count(); got != 20 {
+		t.Fatalf("Count() = %d, want 20", got)
+	}
+}
+
 func TestScannerPrefetchTypeAndTTL(t *testing.T) {
 	mr := miniredis.RunT(t)
 	if err := mr.Set("plain", "v"); err != nil {

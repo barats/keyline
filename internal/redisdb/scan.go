@@ -185,6 +185,43 @@ func (sc *Scanner) Prefetch(first, last int) {
 	go sc.prefetch(targets, gen)
 }
 
+// SetCount updates SCAN COUNT; the next scan and load-more pick it up
+// (Tech_Design §13: the shell milestone applies settings changes live).
+// Zero or negative values are ignored, keeping the configured one.
+func (sc *Scanner) SetCount(n int) {
+	if n <= 0 {
+		return
+	}
+	sc.mu.Lock()
+	sc.opts.Count = n
+	sc.mu.Unlock()
+}
+
+// SetCap updates the loaded-window cap. Lowering it below the loaded
+// row count stops load-more on the next check; existing rows stay.
+func (sc *Scanner) SetCap(n int) {
+	if n <= 0 {
+		return
+	}
+	sc.mu.Lock()
+	sc.opts.Cap = n
+	sc.mu.Unlock()
+}
+
+// Count reports the configured SCAN COUNT.
+func (sc *Scanner) Count() int {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	return sc.opts.Count
+}
+
+// Cap reports the configured loaded-window cap.
+func (sc *Scanner) Cap() int {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	return sc.opts.Cap
+}
+
 // Snapshot returns the scanner's current view state for switching the
 // browser between profiles without losing a loaded window.
 type Snapshot struct {
