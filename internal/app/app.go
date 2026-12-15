@@ -4,6 +4,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
@@ -17,6 +18,8 @@ import (
 type App struct {
 	state *ui.State
 	log   *Log
+	win   *mygo.Window
+	lock  *instanceLock
 }
 
 // New resolves paths, loads stores and builds the model. A malformed
@@ -88,12 +91,28 @@ func recoverCorruptProfiles(profilesPath string, log *Log) error {
 	return nil
 }
 
-// Run sets the app identity, opens the main window and blocks in the
-// native event loop.
+// Run enforces the single-instance rule, sets the app identity and the
+// menu bar, opens the main window and blocks in the native event loop.
+// A second launch signals the running one to focus and exits quietly.
 func (a *App) Run() error {
 	mygo.App.SetName("Keyline")
+	lock, err := acquireInstance(func() {
+		if a.win != nil {
+			a.win.Focus() // best-effort focus forwarding (Tech_Design §11)
+		}
+	})
+	if errors.Is(err, ErrAnotherInstance) {
+		a.log.Logf("another Keyline instance is running; asked it to focus")
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("single-instance lock: %w", err)
+	}
+	a.lock = lock
+
 	mygo.App.WhenReady(func() {
-		mygo.NewWindow(mygo.WindowOptions{
+		mygo.App.SetMenu(buildMenu(a.state, a.log))
+		a.win = mygo.NewWindow(mygo.WindowOptions{
 			Title:     "Keyline",
 			Width:     1180,
 			Height:    760,
@@ -115,8 +134,12 @@ func (a *App) Run() error {
 	return mygo.App.Run()
 }
 
-// Shutdown cancels open sessions and closes the log; call after Run returns.
+// Shutdown releases the instance lock, cancels open sessions and closes
+// the log; call after Run returns.
 func (a *App) Shutdown() {
+	if a.lock != nil {
+		a.lock.Release()
+	}
 	a.state.Shutdown()
 	a.log.Close()
 }

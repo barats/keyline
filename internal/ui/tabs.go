@@ -400,11 +400,24 @@ func (s *State) SetThemeOverride(v string) {
 	}
 }
 
-// SaveSettingsFields applies fn to the settings and persists them.
+// SaveSettingsFields applies fn to the settings, persists them, and
+// re-applies the scanner tunables to every running browser — settings
+// changes apply live (Tech_Design §13). Other settings read s.settings
+// at their point of use and need no re-application.
 func (s *State) SaveSettingsFields(fn func(*store.Settings)) {
 	fn(&s.settings)
 	if err := store.SaveSettings(s.settingsPath, s.settings); err != nil {
 		s.logf("saving settings failed: %v", err)
+	}
+	s.mu.Lock()
+	scanners := make([]*redisdb.Scanner, 0, len(s.scanners))
+	for _, sc := range s.scanners {
+		scanners = append(scanners, sc)
+	}
+	s.mu.Unlock()
+	for _, sc := range scanners {
+		sc.SetCount(s.settings.ScanCount)
+		sc.SetCap(s.settings.LoadedWindowCap)
 	}
 }
 
