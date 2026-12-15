@@ -56,13 +56,20 @@ func (s *State) initInspectorSignals() {
 	s.stringNote = ui.NewSignal("")
 	s.hashSort = ui.NewSignal(ui.SortOrder{})
 	s.zsetSort = ui.NewSignal(ui.SortOrder{})
-	// Derived row views the editors render: ui.Table and ui.List take
-	// their items once per build, so sorted copies of the window live in
-	// their own signals, recomputed by ui.Effect in the editor views.
-	s.hashRows = ui.NewSignalFunc([]redisdb.HashEntry{}, func(a, b []redisdb.HashEntry) bool { return false })
-	s.listRows = ui.NewSignalFunc([]redisdb.ListEntry{}, func(a, b []redisdb.ListEntry) bool { return false })
-	s.setRows = ui.NewSignalFunc([]string{}, func(a, b []string) bool { return false })
-	s.zsetRows = ui.NewSignalFunc([]redisdb.ZSetEntry{}, func(a, b []redisdb.ZSetEntry) bool { return false })
+	// Derived row views the editors render: sorted copies of the window
+	// recomputed when the window or its sort order changes.
+	s.hashRows = ui.NewMemoFunc(
+		func() []redisdb.HashEntry { return sortedHash(s.inspectorWin.Get().Hash, s.hashSort.Get()) },
+		func(a, b []redisdb.HashEntry) bool { return false })
+	s.listRows = ui.NewMemoFunc(
+		func() []redisdb.ListEntry { return s.inspectorWin.Get().List },
+		func(a, b []redisdb.ListEntry) bool { return false })
+	s.setRows = ui.NewMemoFunc(
+		func() []string { return s.inspectorWin.Get().Set },
+		func(a, b []string) bool { return false })
+	s.zsetRows = ui.NewMemoFunc(
+		func() []redisdb.ZSetEntry { return sortedZSet(s.inspectorWin.Get().ZSet, s.zsetSort.Get()) },
+		func(a, b []redisdb.ZSetEntry) bool { return false })
 	s.addA = ui.NewSignal("")
 	s.addB = ui.NewSignal("")
 	s.editDraft = ui.NewSignal("")

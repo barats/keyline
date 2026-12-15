@@ -387,8 +387,14 @@ func (s *State) DBCount(pid string, db int) (int64, bool) {
 }
 
 // MemoryOf reports the profile's used-memory bytes from the INFO fetch
-// at connect; 0 until it lands.
-func (s *State) MemoryOf(id string) int64 { return s.memoryBytes.Get()[id] }
+// at connect, or -1 when the server has not reported one (the chip then
+// shows a dash instead of a false 0 B).
+func (s *State) MemoryOf(id string) int64 {
+	if b, ok := s.memoryBytes.Get()[id]; ok {
+		return b
+	}
+	return -1
+}
 
 // SetThemeOverride pins light or dark, or follows the system again, and
 // persists the choice.

@@ -23,6 +23,16 @@ func connectionSheet(st *State) {
 	editing := ui.NewMemo(func() bool { return st.editingID.Get() != "" })
 	advOpen := ui.NewSignal(false)
 
+	// A dim under the sheet while it is open: marks the editor as
+	// modal and keeps the main area's buttons from painting through
+	// the sliding sheet.
+	ui.Show(st.editorOpen.Get, func() {
+		ui.Box().Style(s.Of(
+			s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
+			s.Background(appPalette.cardShade),
+		))
+	})
+
 	sheet := ui.Column().Style(s.Of(
 		s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0),
 		s.Width(480),

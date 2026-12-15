@@ -17,21 +17,6 @@ import (
 
 // inspectorPane hosts the inspector beside the browser in a split.
 func inspectorPane(st *State) {
-	// The editor's per-type views re-sort their rows whenever the sort
-	// order changes (Tech_Design §6).
-	ui.Effect(func() {
-		st.hashRows.Set(sortedHash(st.inspectorWin.Get().Hash, st.hashSort.Get()))
-	})
-	ui.Effect(func() {
-		st.zsetRows.Set(sortedZSet(st.inspectorWin.Get().ZSet, st.zsetSort.Get()))
-	})
-	ui.Effect(func() {
-		st.listRows.Set(st.inspectorWin.Get().List)
-	})
-	ui.Effect(func() {
-		st.setRows.Set(st.inspectorWin.Get().Set)
-	})
-
 	ui.Column().Style(s.Of(
 		s.Width(s.Fill), s.Height(s.Fill),
 		s.Background(appPalette.bg),
@@ -63,7 +48,7 @@ func inspectorHeader(st *State) {
 
 		ui.Row().Style(s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(8))).Children(func() {
 			ui.Show(func() bool { return st.inspectorType.Get() != "" }, func() {
-				typePill(func() string { return st.inspectorType.Get() }())
+				typePill(st.inspectorType.Get)
 			})
 			ui.Text(func() string { return metaLine(st) }).Style(s.Of(
 				s.Font("monospace"), s.FontSize(fontFine),
