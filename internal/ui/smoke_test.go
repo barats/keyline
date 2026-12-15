@@ -631,6 +631,101 @@ func TestBrowserShortcutKFocusesFilter(t *testing.T) {
 	}
 }
 
+// TestWindowDragRegions presses the empty areas of every top strip —
+// sidebar strip, home header, tab strip, context header — and expects
+// the window-drag handle to take each press and each double click,
+// while buttons inside the strips still take theirs (hidden title bar,
+// app.go TitleBarHidden).
+func TestWindowDragRegions(t *testing.T) {
+	mr := miniredis.RunT(t)
+	st, _ := newTestState(t)
+	tr := newTester(st)
+	defer tr.Close()
+
+	// The sidebar strip (traffic lights, "Keyline") was already a drag
+	// region; it stays one.
+	tr.Frame()
+	if !tr.DragRegionAt(ui.Point{X: 140, Y: 23}) {
+		t.Fatal("sidebar strip is not a drag region")
+	}
+	drags := tr.WindowDrags()
+	tr.PressButton(ui.Point{X: 140, Y: 23}, 0, 1)
+	tr.ReleaseButton(ui.Point{X: 140, Y: 23}, 0)
+	tr.Frame()
+	if got := tr.WindowDrags(); got != drags+1 {
+		t.Fatalf("press on the sidebar strip started %d drags, want 1", got-drags)
+	}
+
+	// The home header's empty middle drags the window too.
+	if !tr.DragRegionAt(ui.Point{X: 600, Y: 20}) {
+		t.Fatal("home header is not a drag region")
+	}
+	drags = tr.WindowDrags()
+	tr.PressButton(ui.Point{X: 600, Y: 20}, 0, 1)
+	tr.ReleaseButton(ui.Point{X: 600, Y: 20}, 0)
+	tr.Frame()
+	if got := tr.WindowDrags(); got != drags+1 {
+		t.Fatalf("press on the home header started %d drags, want 1", got-drags)
+	}
+
+	// A double click on a drag region is the title-bar double click
+	// (zoom, per the system setting), as on the real window.
+	doubles := tr.TitleBarDoubleClicks()
+	tr.PressButton(ui.Point{X: 600, Y: 20}, 0, 2)
+	tr.ReleaseButton(ui.Point{X: 600, Y: 20}, 0)
+	tr.Frame()
+	if got := tr.TitleBarDoubleClicks(); got != doubles+1 {
+		t.Fatalf("double click on the home header counted %d, want 1", got-doubles)
+	}
+
+	// With a tab open, the tab strip and the context header drag on
+	// their empty areas; the key list below stays a plain click/scroll
+	// surface.
+	p := store.NewProfile("local")
+	p.Addrs = []string{mr.Addr()}
+	connectTestProfile(t, st, tr, p)
+	tr.Frame()
+
+	if !tr.DragRegionAt(ui.Point{X: 700, Y: 18}) {
+		t.Fatal("tab strip is not a drag region")
+	}
+	drags = tr.WindowDrags()
+	tr.PressButton(ui.Point{X: 700, Y: 18}, 0, 1)
+	tr.ReleaseButton(ui.Point{X: 700, Y: 18}, 0)
+	tr.Frame()
+	if got := tr.WindowDrags(); got != drags+1 {
+		t.Fatalf("press on the tab strip started %d drags, want 1", got-drags)
+	}
+	if tr.DragRegionAt(ui.Point{X: 500, Y: 300}) {
+		t.Fatal("the key browser area became a drag region")
+	}
+
+	if !tr.DragRegionAt(ui.Point{X: 700, Y: 60}) {
+		t.Fatal("context header is not a drag region")
+	}
+
+	// A button inside a drag container keeps its press: the ＋ in the
+	// tab strip opens the connection sheet (the header's Disconnect
+	// opens a blocking native confirm, which a headless tester cannot
+	// answer, so it stays unclicked here).
+	drags = tr.WindowDrags()
+	if err := tr.Click("New connection"); err != nil {
+		t.Fatalf("new connection: %v", err)
+	}
+	if got := tr.WindowDrags(); got != drags {
+		t.Fatal("clicking the tab strip's ＋ started a window drag")
+	}
+	waitClickable(t, tr, "Save")
+	if !st.editorOpen.Get() {
+		t.Fatal("the tab strip's ＋ did not open the connection sheet")
+	}
+	tr.Key(0, ui.KeyEscape)
+	tr.Frame()
+	if st.editorOpen.Get() {
+		t.Fatal("esc did not close the connection sheet")
+	}
+}
+
 // Settings changes apply live: a running scanner picks up the new scan
 // count and window cap without a reconnect (Tech_Design §13).
 func TestSettingsApplyToRunningScanner(t *testing.T) {
