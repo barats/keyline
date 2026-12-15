@@ -16,10 +16,18 @@ import (
 func home(st *State) {
 	ui.Column().Style(s.Of(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))).Children(func() {
 		// The home header drags the window on its empty areas (hidden
-		// title bar); Add connection keeps its press.
+		// title bar); Add connection keeps its press. With the sidebar
+		// collapsed the leading edge reserves the system window
+		// controls' room.
 		ui.Row().Style(s.Of(
 			s.Width(s.Fill), s.Height(headerHeight),
-			s.Padding(0, 20, 0, 20), s.Align(s.Center), s.Gap(12),
+			s.PaddingStart(func() float32 {
+				if st.sidebarCollapsed.Get() {
+					return maxF(ui.Current().TitleBar().Peek().Left+10, 20)
+				}
+				return 20
+			}),
+			s.PaddingEnd(20), s.Align(s.Center), s.Gap(12),
 		)).DragWindow().Children(func() {
 			ui.Text("Connections").Style(s.Of(
 				s.FontSize(18), s.FontWeight(s.Semibold), s.Grow(1),

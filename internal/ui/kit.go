@@ -312,26 +312,29 @@ var typeHues = map[string]typeHue{
 }
 
 // typePill is the colored badge naming a Redis type. A fixed width keeps
-// the key list's column aligned.
-func typePill(redisType string) ui.Element {
-	hue, ok := typeHues[redisType]
-	if !ok {
-		hue = typeHues["unknown"]
-		redisType = "key"
+// the key list's column aligned. The type binds, so the inspector's pill
+// follows the inspected key instead of its first one.
+func typePill(redisType func() string) ui.Element {
+	hue := func() typeHue {
+		if h, ok := typeHues[redisType()]; ok {
+			return h
+		}
+		return typeHues["unknown"]
 	}
 	return ui.Box().Style(s.Of(
 		s.Width(54), s.Height(17), s.Radius(999),
 		s.Align(s.Center), s.Justify(s.Center),
-		s.Background(hue.wash),
+		s.Background(func() s.Color { return hue().wash }),
 	)).Children(func() {
 		ui.Text(func() string {
-			if redisType == "key" {
-				return "KEY"
+			if _, ok := typeHues[redisType()]; ok {
+				return redisType()
 			}
-			return redisType
+			return "KEY"
 		}).Style(s.Of(
 			s.FontSize(9), s.FontWeight(s.Semibold),
-			s.LetterSpacing(0.4), s.TextColor(hue.text),
+			s.LetterSpacing(0.4),
+			s.TextColor(func() s.Color { return hue().text }),
 		))
 	})
 }

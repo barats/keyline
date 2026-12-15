@@ -43,13 +43,22 @@ func workspace(st *State, t *TabMemory) {
 // tabStrip holds one tab per open connection (round 4): dot, name,
 // close; a ＋ opens the connection sheet; the leftmost button collapses
 // the sidebar. Its empty areas drag the window (hidden title bar);
-// tabs and buttons keep their own presses. The tabs are a horizontal
+// tabs and buttons keep their own presses. With the sidebar collapsed
+// the leading edge reserves the system window controls' room, which
+// would otherwise sit on the toggle button. The tabs are a horizontal
 // Dynamic row — ui.List would stack them vertically and clip every tab
 // after the first.
 func tabStrip(st *State) {
+	tb := ui.Current().TitleBar()
 	ui.Row().Style(s.Of(
 		s.Width(s.Fill), s.Height(stripH),
-		s.Padding(0, 8, 0, 8), s.Align(s.Center), s.Gap(4),
+		s.PaddingStart(func() float32 {
+			if st.sidebarCollapsed.Get() {
+				return maxF(tb.Peek().Left+10, 12)
+			}
+			return 8
+		}),
+		s.PaddingEnd(8), s.Align(s.Center), s.Gap(4),
 	)).DragWindow().Children(func() {
 		iconButton(iconRows, 13, "Toggle sidebar", func() {
 			st.sidebarCollapsed.Set(!st.sidebarCollapsed.Get())
@@ -138,9 +147,14 @@ func contextHeader(st *State, t *TabMemory) {
 		)
 		chip(
 			func() string { return "memory" },
-			func() string { return formatBytes(st.MemoryOf(t.ProfileID)) },
+			func() string {
+				if b := st.MemoryOf(t.ProfileID); b >= 0 {
+					return formatBytes(b)
+				}
+				return "—"
+			},
 		)
-		quietButton("Disconnect", st.CloseActiveTab)
+		quietButton("Close", st.CloseActiveTab)
 	})
 }
 
@@ -220,7 +234,24 @@ func scopedRows(st *State, t *TabMemory) []redisdb.KeyRow {
 }
 
 // browserArea is the browser alone, or beside the inspector in a split.
+// The split's first-pane width persists per tab; a watch clamps it when
+// the window or the sidebar shrinks so the inspector stays on the window.
 func browserArea(st *State, t *TabMemory) {
+	c := ui.Current()
+	size := c.Size()
+	avail := ui.NewMemo(func() float32 {
+		side := float32(0)
+		if !st.sidebarCollapsed.Get() {
+			side = st.sidebarWidth.Get()
+		}
+		return size.Get().Width - side
+	})
+	ui.Watch(avail.Get, func(a, _ float32) {
+		const inspectorMin = 260
+		if max := a - inspectorMin; max > 0 && t.SplitWidth.Get() > max {
+			t.SplitWidth.Set(max)
+		}
+	})
 	open := func() bool { return st.inspectorKey.Get() != "" || st.inspectorCreate.Get() }
 	ui.Show(open, func() {
 		ui.Split(t.SplitWidth,
@@ -303,7 +334,7 @@ func keyRowView(st *State, k redisdb.KeyRow, row ui.ListRow) {
 		st.RememberOpenKey(k.Name)
 	})
 	r.Children(func() {
-		typePill(k.Type)
+		typePill(func() string { return k.Type })
 		ui.Text(k.Name).Style(s.Of(
 			s.FontSize(fontUI), s.Grow(1), s.MinWidth(0),
 			s.NoWrap(true), s.TextColor(appPalette.text),

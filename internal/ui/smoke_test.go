@@ -220,11 +220,11 @@ func TestConnectFlow(t *testing.T) {
 		return st.ConnState(p.ID).Status == redisdb.StatusConnected
 	}, "profile did not connect")
 
-	// The browser replaces the placeholder: disconnect lives in the
-	// header, the db in the bottom strip. (TextInput placeholders do
-	// not appear in the tester's text capture.)
-	if !tr.HasText("Disconnect") {
-		t.Fatal("disconnect button missing")
+	// The browser replaces the placeholder: close lives in the header,
+	// the db in the bottom strip. (TextInput placeholders do not appear
+	// in the tester's text capture.)
+	if !tr.HasText("Close") {
+		t.Fatal("header close button missing")
 	}
 	if !tr.HasText("DB 0") {
 		t.Fatalf("db indicator missing: %v", tr.Texts())
@@ -705,9 +705,9 @@ func TestWindowDragRegions(t *testing.T) {
 	}
 
 	// A button inside a drag container keeps its press: the ＋ in the
-	// tab strip opens the connection sheet (the header's Disconnect
-	// opens a blocking native confirm, which a headless tester cannot
-	// answer, so it stays unclicked here).
+	// tab strip opens the connection sheet (the header's Close opens a
+	// blocking native confirm, which a headless tester cannot answer,
+	// so it stays unclicked here).
 	drags = tr.WindowDrags()
 	if err := tr.Click("New connection"); err != nil {
 		t.Fatalf("new connection: %v", err)
@@ -723,6 +723,109 @@ func TestWindowDragRegions(t *testing.T) {
 	tr.Frame()
 	if st.editorOpen.Get() {
 		t.Fatal("esc did not close the connection sheet")
+	}
+}
+
+// TestSidebarTreeShowsFoldersOnlyForTheActiveDb: the scanner serves one
+// DB, so expanding another DB must not render the active DB's rows as
+// if they were that DB's.
+func TestSidebarTreeShowsFoldersOnlyForTheActiveDb(t *testing.T) {
+	mr := miniredis.RunT(t)
+	for _, k := range []string{"user:1", "user:2"} {
+		if err := mr.Set(k, "v"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, _ := newTestState(t)
+	tr := newTester(st)
+	defer tr.Close()
+
+	p := store.NewProfile("local")
+	p.Addrs = []string{mr.Addr()}
+	connectTestProfile(t, st, tr, p)
+	eventually(t, tr, func() bool { return len(st.browserRows.Get()) == 2 },
+		"the DB 0 rows did not reach the browser")
+
+	open := map[string]bool{"db:" + p.ID + "#0": true, "db:" + p.ID + "#1": true}
+	foldersFor := func(db int) int {
+		n := 0
+		for _, r := range st.dbRowsFor(p, open) {
+			if r.kind == kindFolder && r.db == db {
+				n++
+			}
+		}
+		return n
+	}
+	if got := foldersFor(0); got == 0 {
+		t.Fatal("the active DB expanded to no folders")
+	}
+	if got := foldersFor(1); got != 0 {
+		t.Fatalf("the inactive DB expanded to %d folders, want none", got)
+	}
+}
+
+// TestInspectorStaysOnWindowAtMinimumSize: the persisted split width
+// clamps when the window narrows, keeping the inspector's actions
+// reachable at the advertised minimum.
+func TestInspectorStaysOnWindowAtMinimumSize(t *testing.T) {
+	mr := miniredis.RunT(t)
+	mr.HSet("h", "f", "a")
+	st, _ := newTestState(t)
+	tr := newTester(st)
+	defer tr.Close()
+
+	p := store.NewProfile("local")
+	p.Addrs = []string{mr.Addr()}
+	connectTestProfile(t, st, tr, p)
+	st.OpenKeyRow(redisdb.KeyRow{Name: "h", Type: "hash"})
+	eventually(t, tr, func() bool { return st.inspectorKey.Get() == "h" },
+		"inspector did not open")
+
+	tr.Resize(880, 560)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		tr.Frame()
+		rect, ok := tr.Find("Delete")
+		if ok && rect.X >= 0 && rect.X+rect.W <= 880 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the inspector's Delete button never fit the window: %+v", rect)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// TestMemoryOfUnknownIsNegative: an unserved profile is unknown, not 0.
+func TestMemoryOfUnknownIsNegative(t *testing.T) {
+	st, _ := newTestState(t)
+	if got := st.MemoryOf("absent"); got != -1 {
+		t.Fatalf("MemoryOf(absent) = %d, want -1", got)
+	}
+}
+
+// TestTabStripReservesWindowControlsWhenCollapsed: with the sidebar
+// hidden, the toggle button clears the system traffic lights instead of
+// sitting under them.
+func TestTabStripReservesWindowControlsWhenCollapsed(t *testing.T) {
+	mr := miniredis.RunT(t)
+	st, _ := newTestState(t)
+	tr := newTester(st)
+	defer tr.Close()
+
+	p := store.NewProfile("local")
+	p.Addrs = []string{mr.Addr()}
+	connectTestProfile(t, st, tr, p)
+	tr.SetTitleBar(ui.TitleBar{Height: 46, Left: 76, Right: 8, Bottom: 26})
+
+	st.sidebarCollapsed.Set(true)
+	tr.Frame()
+	rect, ok := tr.Find("Toggle sidebar")
+	if !ok {
+		t.Fatal("toggle button missing with the sidebar collapsed")
+	}
+	if rect.X < 76 {
+		t.Fatalf("toggle button at x=%.0f sits under the traffic lights (left 76)", rect.X)
 	}
 }
 

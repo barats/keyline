@@ -137,8 +137,14 @@ func (st *State) rowsFor(pid string) []redisdb.KeyRow {
 	return nil
 }
 
-// folderRows flattens one level of the prefix tree under a db.
+// folderRows flattens one level of the prefix tree under a db. The
+// scanner serves one DB, so only the DB the workbench is on has keys to
+// show; other DBs expand empty instead of rendering the active DB's
+// rows as if they were theirs.
 func (st *State) folderRowsFor(p store.Profile, db int, prefix string, level int, open map[string]bool) []sideRow {
+	if db != st.currentDBFor(p.ID) {
+		return nil
+	}
 	all := st.rowsFor(p.ID)
 	type folder struct {
 		count int
