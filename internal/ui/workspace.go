@@ -42,13 +42,15 @@ func workspace(st *State, t *TabMemory) {
 
 // tabStrip holds one tab per open connection (round 4): dot, name,
 // close; a ＋ opens the connection sheet; the leftmost button collapses
-// the sidebar. The tabs are a horizontal Dynamic row — ui.List would
-// stack them vertically and clip every tab after the first.
+// the sidebar. Its empty areas drag the window (hidden title bar);
+// tabs and buttons keep their own presses. The tabs are a horizontal
+// Dynamic row — ui.List would stack them vertically and clip every tab
+// after the first.
 func tabStrip(st *State) {
 	ui.Row().Style(s.Of(
 		s.Width(s.Fill), s.Height(stripH),
 		s.Padding(0, 8, 0, 8), s.Align(s.Center), s.Gap(4),
-	)).Children(func() {
+	)).DragWindow().Children(func() {
 		iconButton(iconRows, 13, "Toggle sidebar", func() {
 			st.sidebarCollapsed.Set(!st.sidebarCollapsed.Get())
 		})
@@ -113,13 +115,13 @@ func tabView(st *State, t *TabMemory) {
 }
 
 // contextHeader answers "where am I and what's the server doing":
-// connection name, keys + memory chips, disconnect. The db selector
-// lives in the sidebar tree (round 4).
+// connection name, keys + memory chips, disconnect. Its empty areas
+// drag the window (hidden title bar); Disconnect keeps its press.
 func contextHeader(st *State, t *TabMemory) {
 	ui.Row().Style(s.Of(
 		s.Width(s.Fill), s.Height(headerHeight),
 		s.Padding(0, 12, 0, 12), s.Align(s.Center), s.Gap(10),
-	)).Children(func() {
+	)).DragWindow().Children(func() {
 		statusDot(func() s.Color { return connDotColor(st, t.ProfileID) })
 		ui.Text(func() string {
 			if p, ok := st.profile(t.ProfileID); ok {
