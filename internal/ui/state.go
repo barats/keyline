@@ -74,6 +74,10 @@ type State struct {
 	sessions map[string]*redisdb.Session
 	scanners map[string]*redisdb.Scanner
 
+	// consoleQueues holds one command worker per profile so console
+	// commands execute in submission order (console_backend.go).
+	consoleQueues map[string]chan consoleJob
+
 	// Inspector load bookkeeping. inspectorGen bumps on every open and
 	// close so a late goroutine's Post drops; writes happen on the main
 	// thread, and goroutines check it atomically. loadCancel cancels the
@@ -148,9 +152,18 @@ type State struct {
 	consoleOpen      *ui.Signal[bool]
 	consoleHeight    *ui.Signal[float64]
 	consoleSeq       int
-	dbSizes          *ui.Signal[map[string]map[int]int64]
-	memoryBytes      *ui.Signal[map[string]int64]
-	themeOverride    *ui.Signal[string]
+	// Typed-confirmation gate for flush-class console commands
+	// (ADR 0005). gatePending/gateLine/gateTabID/gateVerb live on the
+	// main thread; the signals drive the modal.
+	gateOpen      *ui.Signal[bool]
+	gateDraft     *ui.Signal[string]
+	gateTabID     string
+	gateLine      string
+	gateVerb      string
+	gatePending   []string
+	dbSizes       *ui.Signal[map[string]map[int]int64]
+	memoryBytes   *ui.Signal[map[string]int64]
+	themeOverride *ui.Signal[string]
 
 	// Connection editor signals.
 	editorOpen  *ui.Signal[bool]
@@ -184,14 +197,15 @@ func NewState(cfg Config) (*State, error) {
 		settings = store.DefaultSettings()
 	}
 	st := &State{
-		cfg:          cfg,
-		settings:     settings,
-		settingsPath: cfg.SettingsPath,
-		doc:          doc,
-		root:         root,
-		logger:       cfg.Logger,
-		sessions:     map[string]*redisdb.Session{},
-		scanners:     map[string]*redisdb.Scanner{},
+		cfg:           cfg,
+		settings:      settings,
+		settingsPath:  cfg.SettingsPath,
+		doc:           doc,
+		root:          root,
+		logger:        cfg.Logger,
+		sessions:      map[string]*redisdb.Session{},
+		scanners:      map[string]*redisdb.Scanner{},
+		consoleQueues: map[string]chan consoleJob{},
 	}
 	st.initTabSignals()
 	st.themeOverride = ui.NewSignal(settings.Theme)
@@ -609,6 +623,7 @@ func (s *State) ConnectProfile(id string) {
 
 // DisconnectProfile closes the profile's session.
 func (s *State) DisconnectProfile(id string) {
+	s.closeConsoleQueues(id)
 	s.mu.Lock()
 	sess := s.sessions[id]
 	delete(s.sessions, id)
@@ -866,9 +881,14 @@ func (s *State) Shutdown() {
 	s.mu.Lock()
 	sessions := s.sessions
 	scanners := s.scanners
+	queues := s.consoleQueues
 	s.sessions = map[string]*redisdb.Session{}
 	s.scanners = map[string]*redisdb.Scanner{}
+	s.consoleQueues = map[string]chan consoleJob{}
 	s.mu.Unlock()
+	for id := range queues {
+		close(queues[id])
+	}
 	for _, sc := range scanners {
 		sc.Close()
 	}

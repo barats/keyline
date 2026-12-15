@@ -30,13 +30,16 @@ func Root(st *State) {
 		}
 	})
 
-	// Esc cascade: sheet → new-key panel → console → inspector.
+	// Esc cascade: sheet → new-key panel → console gate → console →
+	// inspector.
 	ui.Shortcut(0, ui.KeyEscape, func() {
 		switch {
 		case st.editorOpen.Get():
 			st.CancelEditor()
 		case st.inspectorCreate.Get():
 			st.CancelCreateKey()
+		case st.gateOpen.Get():
+			st.CancelConsoleGate()
 		case st.consoleOpen.Get():
 			st.ToggleConsole()
 		default:
@@ -66,6 +69,7 @@ func Root(st *State) {
 		}, func() { mainArea(st) })
 		connectionSheet(st)
 		newKeyPanel(st)
+		consoleGatePanel(st)
 	})
 }
 
