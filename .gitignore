@@ -2,6 +2,7 @@
 # built binary at the repo root is ignored.
 /keyline
 /keyline.exe
+/build/
 *.test
 coverage.out
 .DS_Store
