@@ -51,37 +51,35 @@ func parseConsoleLine(line string) ([]string, error) {
 	return args, nil
 }
 
-// gateCommand reports whether the command is blocked by the console
-// gates: the outright block when ConsoleBlockDangerous is set, and the
-// always-on data-destroying gate otherwise (Product_Design §Safety:
-// flush/shutdown/config never run silently).
-func gateCommand(args []string, s *State) (string, bool) {
+// dangerClass sorts the gated commands (Product_Design §Safety; ADR
+// 0005): flush-class commands are confirmed by typing the command name
+// and always ask; the rest ask behind the settings toggle with a
+// destructive button.
+type dangerClass int
+
+const (
+	dangerNone dangerClass = iota
+	dangerFlush
+	dangerConfirm
+)
+
+// dangerOf classifies a parsed command line. CONFIG counts as a whole —
+// its SET subcommand is the dangerous one, and the gate keeps to verbs.
+func dangerOf(args []string) (dangerClass, string) {
 	verb := strings.ToUpper(args[0])
-	always := map[string]bool{
-		"FLUSHDB": true, "FLUSHALL": true, "SHUTDOWN": true,
-		"DEBUG": true, "CONFIG": true,
+	switch verb {
+	case "FLUSHDB", "FLUSHALL", "SHUTDOWN":
+		return dangerFlush, verb
+	case "DEBUG", "CONFIG":
+		return dangerConfirm, verb
 	}
-	if !always[verb] {
-		return "", false
-	}
-	if s.settings.ConsoleBlockDangerous {
-		return "Blocked — dangerous commands are disabled in Settings.", true
-	}
-	if s.settings.ConsoleGateConfirm {
-		ok, err := mygoDialogConfirm(
-			"Dangerous command", "Run "+strings.Join(args, " ")+"?",
-			"This command can destroy data. The console asks every time; Settings can disable the ask or block these outright.",
-			"Run")
-		if err != nil || !ok {
-			return "Canceled.", true
-		}
-	}
-	return "", false
+	return dangerNone, ""
 }
 
 // RunConsole runs one console line on the active tab's session and
 // appends the round-trip to that tab's scrollback. The network leg runs
-// off-thread; the append posts back.
+// off-thread; the append posts back. Flush-class commands open the
+// typed-confirmation gate (ADR 0005) instead of running.
 func (s *State) RunConsole(line string) {
 	t := s.A()
 	if t == nil {
@@ -91,33 +89,98 @@ func (s *State) RunConsole(line string) {
 	if line == "" {
 		return
 	}
+	t.PushHistory(line, s.settings.ConsoleHistory)
 	args, err := parseConsoleLine(line)
 	if err != nil {
-		s.appendConsole(line, err.Error(), true)
+		s.appendTab(t.ProfileID, line, err.Error(), true)
 		return
 	}
-	if msg, blocked := gateCommand(args, s); blocked {
-		s.appendConsole(line, msg, true)
+	class, _ := dangerOf(args)
+	if class != dangerNone && s.settings.ConsoleBlockDangerous {
+		s.appendTab(t.ProfileID, line, "Blocked — dangerous commands are disabled in Settings.", true)
 		return
 	}
-	id := t.ProfileID
-	sess := s.sessionFor(id)
-	if sess == nil {
-		s.appendConsole(line, "The connection is closed.", true)
+	switch class {
+	case dangerFlush:
+		// Flush-class confirms can never be disabled (ADR 0005).
+		s.openConsoleGate(t.ProfileID, line, args)
 		return
-	}
-	ctx, cancel := context.WithTimeout(sess.Context(), 10*time.Second)
-	go func() {
-		defer cancel()
-		reply, err := sess.Do(ctx, toAny(args)...)
-		s.Post(func() {
-			if err != nil {
-				s.appendConsole(line, err.Error(), true)
+	case dangerConfirm:
+		if s.settings.ConsoleGateConfirm {
+			ok, err := mygoDialogConfirm(
+				"Dangerous command", "Run "+strings.Join(args, " ")+"?",
+				"This command can destroy data. The console asks every time; Settings can disable the ask or block these outright.",
+				"Run")
+			if err != nil || !ok {
+				s.appendTab(t.ProfileID, line, "Canceled.", true)
 				return
 			}
-			s.appendConsole(line, formatReply(reply), false)
+		}
+	}
+	s.runConsoleArgs(t.ProfileID, line, args)
+}
+
+// consoleJob is one queued console command.
+type consoleJob struct {
+	id   string
+	line string
+	args []string
+}
+
+// runConsoleArgs queues an already-gated command on the profile's
+// command worker and posts the round-trip to that tab's scrollback.
+// The worker runs commands one at a time, so a submitted SET lands
+// before the GET typed after it — the console behaves like redis-cli,
+// and replies append in submission order.
+func (s *State) runConsoleArgs(id, line string, args []string) {
+	q := s.consoleQueue(id)
+	q <- consoleJob{id: id, line: line, args: args}
+}
+
+// consoleQueue returns the profile's command queue, starting its worker
+// on first use.
+func (s *State) consoleQueue(id string) chan consoleJob {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	q, ok := s.consoleQueues[id]
+	if !ok {
+		q = make(chan consoleJob, 64)
+		s.consoleQueues[id] = q
+		go s.consoleWorker(id, q)
+	}
+	return q
+}
+
+// consoleWorker executes queued commands in order against the
+// profile's current session; a closed session fails its leftover jobs.
+func (s *State) consoleWorker(id string, q chan consoleJob) {
+	for job := range q {
+		sess := s.sessionFor(id)
+		if sess == nil {
+			s.appendTab(id, job.line, "The connection is closed.", true)
+			continue
+		}
+		ctx, cancel := context.WithTimeout(sess.Context(), 10*time.Second)
+		reply, err := sess.Do(ctx, toAny(job.args)...)
+		cancel()
+		s.Post(func() {
+			if err != nil {
+				s.appendTab(id, job.line, err.Error(), true)
+				return
+			}
+			s.appendTab(id, job.line, formatReply(reply), false)
 		})
-	}()
+	}
+}
+
+// closeConsoleQueues ends the profile's command worker (disconnect).
+func (s *State) closeConsoleQueues(id string) {
+	s.mu.Lock()
+	if q, ok := s.consoleQueues[id]; ok {
+		close(q)
+		delete(s.consoleQueues, id)
+	}
+	s.mu.Unlock()
 }
 
 // toAny widens the parsed strings for redis.Client.Do.
@@ -129,9 +192,9 @@ func toAny(args []string) []any {
 	return out
 }
 
-// appendConsole adds one round-trip to the active tab's scrollback.
-func (s *State) appendConsole(cmd, reply string, isErr bool) {
-	t := s.A()
+// appendTab adds one round-trip to a tab's scrollback.
+func (s *State) appendTab(id, cmd, reply string, isErr bool) {
+	t := s.Tab(id)
 	if t == nil {
 		return
 	}
@@ -143,6 +206,52 @@ func (s *State) appendConsole(cmd, reply string, isErr bool) {
 		lines = lines[len(lines)-s.settings.ConsoleHistory:]
 	}
 	t.Lines().Set(lines)
+}
+
+// --- typed-confirmation gate (ADR 0005) -----------------------------------
+
+// openConsoleGate parks a flush-class command behind the typed-confirm
+// modal. The pending fields live on the main thread: RunConsole and the
+// modal's handlers all run there, and confirming must survive a tab
+// switch between opening and confirming.
+func (s *State) openConsoleGate(tabID, line string, args []string) {
+	s.gateTabID = tabID
+	s.gateLine = line
+	s.gatePending = args
+	s.gateVerb = strings.ToUpper(args[0])
+	s.gateDraft.Set("")
+	s.gateOpen.Set(true)
+}
+
+// gateArmed reports whether the typed draft matches the command name,
+// case-insensitively — Redis verbs read in any case.
+func (s *State) gateArmed() bool {
+	return strings.EqualFold(strings.TrimSpace(s.gateDraft.Get()), s.gateVerb)
+}
+
+// CancelConsoleGate closes the modal and records the cancellation in the
+// originating tab's scrollback.
+func (s *State) CancelConsoleGate() {
+	if !s.gateOpen.Get() {
+		return
+	}
+	s.gateOpen.Set(false)
+	if s.gateLine != "" {
+		s.appendTab(s.gateTabID, s.gateLine, "Canceled.", true)
+	}
+	s.gateTabID, s.gateLine, s.gatePending, s.gateVerb = "", "", nil, ""
+}
+
+// ConfirmConsoleGate runs the parked command once the user typed its
+// name. Clicks before the text matches are no-ops.
+func (s *State) ConfirmConsoleGate() {
+	if !s.gateOpen.Get() || !s.gateArmed() {
+		return
+	}
+	id, line, args := s.gateTabID, s.gateLine, s.gatePending
+	s.gateOpen.Set(false)
+	s.gateTabID, s.gateLine, s.gatePending, s.gateVerb = "", "", nil, ""
+	s.runConsoleArgs(id, line, args)
 }
 
 // formatReply renders a raw reply the way redis-cli prints it.

@@ -27,6 +27,11 @@ type TabMemory struct {
 
 	lines *ui.Signal[[]ConsoleLine]
 	input *ui.Signal[string]
+
+	// In-session input history (Tech_Design §7), main-thread only.
+	history   []string
+	histPos   int
+	histDraft string
 }
 
 // Lines exposes the tab's console scrollback signal.
@@ -65,6 +70,51 @@ type ConsoleLine struct {
 	IsErr bool
 }
 
+// PushHistory records a submitted console line for up/down recall
+// (Tech_Design §7). Consecutive duplicates collapse and cap bounds the
+// kept entries; cap 0 or less keeps no history.
+func (t *TabMemory) PushHistory(line string, cap int) {
+	if cap <= 0 {
+		return
+	}
+	if n := len(t.history); n > 0 && t.history[n-1] == line {
+		t.histPos = n
+		return
+	}
+	t.history = append(t.history, line)
+	if n := len(t.history); n > cap {
+		t.history = t.history[n-cap:]
+	}
+	t.histPos = len(t.history)
+}
+
+// HistoryUp steps back through the history. The first step remembers the
+// typed draft so HistoryDown can restore it; at the oldest entry it
+// stops.
+func (t *TabMemory) HistoryUp(current string) (string, bool) {
+	if t.histPos <= 0 {
+		return "", false
+	}
+	if t.histPos == len(t.history) {
+		t.histDraft = current
+	}
+	t.histPos--
+	return t.history[t.histPos], true
+}
+
+// HistoryDown steps forward through the history; past the newest entry
+// it restores the draft the user was typing.
+func (t *TabMemory) HistoryDown() (string, bool) {
+	if t.histPos >= len(t.history) {
+		return "", false
+	}
+	t.histPos++
+	if t.histPos == len(t.history) {
+		return t.histDraft, true
+	}
+	return t.history[t.histPos], true
+}
+
 // initTabSignals wires the tab shell's signals; NewState calls it.
 func (s *State) initTabSignals() {
 	s.uiTabs = ui.NewSignalFunc([]*TabMemory{}, sliceEqualPtr)
@@ -74,6 +124,8 @@ func (s *State) initTabSignals() {
 	s.consoleOpen = ui.NewSignal(false)
 	s.consoleHeight = ui.NewSignal(float64(240))
 	s.consoleSeq = 0
+	s.gateOpen = ui.NewSignal(false)
+	s.gateDraft = ui.NewSignal("")
 	s.dbSizes = ui.NewSignalFunc(map[string]map[int]int64{}, mapEqualNested)
 	s.memoryBytes = ui.NewSignalFunc(map[string]int64{}, func(a, b map[string]int64) bool {
 		if len(a) != len(b) {
@@ -131,9 +183,11 @@ func mapEqualNested(a, b map[string]map[int]int64) bool {
 	return true
 }
 
-// Tab returns the memory of an open tab, or nil.
+// Tab returns the memory of an open tab, or nil. Utility reads peek:
+// callers are actions and remount points, not tracked bindings — the
+// tab strip reads the signal reactively in its own ui.Dynamic.
 func (s *State) Tab(id string) *TabMemory {
-	for _, t := range s.uiTabs.Get() {
+	for _, t := range s.uiTabs.Peek() {
 		if t.ProfileID == id {
 			return t
 		}
@@ -147,7 +201,7 @@ func (s *State) A() *TabMemory { return s.Tab(s.activeTabID.Get()) }
 // tabIDs lists the open tabs in order.
 func (s *State) tabIDs() []string {
 	var out []string
-	for _, t := range s.uiTabs.Get() {
+	for _, t := range s.uiTabs.Peek() {
 		out = append(out, t.ProfileID)
 	}
 	return out
