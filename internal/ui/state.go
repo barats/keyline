@@ -128,10 +128,10 @@ type State struct {
 	stringNote       *ui.Signal[string]
 	hashSort         *ui.Signal[ui.SortOrder]
 	zsetSort         *ui.Signal[ui.SortOrder]
-	hashRows         *ui.Signal[[]redisdb.HashEntry]
-	listRows         *ui.Signal[[]redisdb.ListEntry]
-	setRows          *ui.Signal[[]string]
-	zsetRows         *ui.Signal[[]redisdb.ZSetEntry]
+	hashRows         *ui.Memo[[]redisdb.HashEntry]
+	listRows         *ui.Memo[[]redisdb.ListEntry]
+	setRows          *ui.Memo[[]string]
+	zsetRows         *ui.Memo[[]redisdb.ZSetEntry]
 	addA             *ui.Signal[string]
 	addB             *ui.Signal[string]
 	editDraft        *ui.Signal[string]
@@ -671,9 +671,16 @@ func (s *State) fetchMemory(id string) {
 		return
 	}
 	go func() {
+		// The session can close while this fetch is in flight; a closed
+		// session's client is nil, and Info on nil panics. A client
+		// captured before the close only reports an error.
+		cl := sess.Client()
+		if cl == nil {
+			return
+		}
 		ctx, cancel := context.WithTimeout(sess.Context(), 5*time.Second)
 		defer cancel()
-		info, err := sess.Client().Info(ctx, "memory").Result()
+		info, err := cl.Info(ctx, "memory").Result()
 		used := int64(0)
 		if err == nil {
 			for _, line := range strings.Split(info, "\r\n") {

@@ -73,7 +73,7 @@ func settingsView(st *State) {
 
 			ui.Field("Scan count", func() {
 				ui.Select(scanCount, []string{"100", "300", "500", "1000"}).Style(s.Height(28))
-			}).Description("How many keys each SCAN step fetches. Applies to new connections.")
+			}).Description("How many keys each SCAN step fetches. Applies immediately to open connections.")
 
 			ui.Field("Large-value threshold", func() {
 				ui.Select(ui.NewSignal(settingsChoiceBytes(st.settings.LargeValueBytes)),
