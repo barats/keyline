@@ -7,12 +7,17 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/barats/keyline/internal/store"
 	"github.com/barats/keyline/internal/ui"
 	"github.com/egoist/mygo"
 	mui "github.com/egoist/mygo/ui"
 )
+
+// launchStart is when the process began, the base of the startup line in
+// the log (README numbers measure from it).
+var launchStart = time.Now()
 
 // App wires the services together for main.
 type App struct {
@@ -129,6 +134,9 @@ func (a *App) Run() error {
 			TrafficLightPosition: &mygo.Point{X: 20, Y: 20},
 			BackgroundColor:      "light-dark(#ffffff, #141416)",
 			Content:              mui.View(func() { ui.Root(a.state) }),
+		})
+		a.win.OnReadyToShow(func() {
+			a.log.Logf("startup: first frame after %d ms", time.Since(launchStart).Milliseconds())
 		})
 	})
 	return mygo.App.Run()
