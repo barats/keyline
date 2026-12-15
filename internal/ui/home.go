@@ -15,10 +15,12 @@ import (
 // on a row opens or focuses the profile's tab.
 func home(st *State) {
 	ui.Column().Style(s.Of(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))).Children(func() {
+		// The home header drags the window on its empty areas (hidden
+		// title bar); Add connection keeps its press.
 		ui.Row().Style(s.Of(
 			s.Width(s.Fill), s.Height(headerHeight),
 			s.Padding(0, 20, 0, 20), s.Align(s.Center), s.Gap(12),
-		)).Children(func() {
+		)).DragWindow().Children(func() {
 			ui.Text("Connections").Style(s.Of(
 				s.FontSize(18), s.FontWeight(s.Semibold), s.Grow(1),
 			))
