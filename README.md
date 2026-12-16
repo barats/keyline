@@ -100,11 +100,13 @@ go test ./internal/redisdb -run Integration -v
 | ⌘K / Ctrl+K | Focus the key filter |
 | ⌘R / Ctrl+R | Restart the SCAN window |
 | Enter | Open the selected key |
-| Esc | Close the inspector or sheet |
+| Esc | Close the top layer: confirmation dialog, sheet, console, or inspector |
 | ⌘⌫ / Ctrl+Backspace | Delete the open key (confirmed) |
 | ⌘J / Ctrl+J | Toggle the console |
 | ⌘, / Ctrl+, | Settings |
 | ⌘W / Ctrl+W | Close the tab and its connection |
+| Ctrl+Tab | Cycle to the next tab |
+| ⌘1–⌘9 / Ctrl+1–9 | Select tab n |
 
 ## Performance
 
