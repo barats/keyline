@@ -48,8 +48,7 @@ func newTester(st *State) *ui.Tester {
 }
 
 // waitClickable pumps frames until the labeled element sits inside the
-// window: the connection sheet slides in with a spring, so its buttons
-// need a moment before a click lands.
+// window: a modal's layout and buttons need a frame before a click lands.
 func waitClickable(t *testing.T, tr *ui.Tester, label string) {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
@@ -103,12 +102,13 @@ func TestEditorSaveProfileAndSidebar(t *testing.T) {
 		t.Fatalf("open editor: %v", err)
 	}
 	tr.Frame()
-	if !tr.HasText("Import URI") {
+	if !tr.HasText("Import from URI…") {
 		t.Fatalf("editor did not open: %v", tr.Texts())
 	}
 
 	st.draftName.Set("local")
-	st.draftAddr.Set("127.0.0.1:6379")
+	st.draftHost.Set("127.0.0.1")
+	st.draftPort.Set("6379")
 	st.draftPass.Set("s3cret")
 	waitClickable(t, tr, "Save")
 	if err := tr.Click("Save"); err != nil {
@@ -144,15 +144,25 @@ func TestImportURIFillsForm(t *testing.T) {
 	if err := tr.Click("Add connection"); err != nil {
 		t.Fatalf("open editor: %v", err)
 	}
+	waitClickable(t, tr, "Import from URI…")
+	if err := tr.Click("Import from URI…"); err != nil {
+		t.Fatalf("open URI import: %v", err)
+	}
 	st.draftURI.Set("rediss://alice:s3cret@redis.internal:7000/3")
-	waitClickable(t, tr, "Import URI")
-	if err := tr.Click("Import URI"); err != nil {
+	waitClickable(t, tr, "Use URI")
+	if err := tr.Click("Use URI"); err != nil {
 		t.Fatalf("import: %v", err)
 	}
 	tr.Frame()
 
-	if got := st.draftAddr.Get(); got != "redis.internal:7000" {
-		t.Fatalf("addr = %q", got)
+	if got := st.draftHost.Get(); got != "redis.internal" {
+		t.Fatalf("host = %q", got)
+	}
+	if got := st.draftPort.Get(); got != "7000" {
+		t.Fatalf("port = %q", got)
+	}
+	if st.draftURIOpen.Get() {
+		t.Fatal("URI import stayed open")
 	}
 	if !st.draftTLS.Get() {
 		t.Fatal("rediss scheme did not enable TLS")
@@ -189,7 +199,8 @@ func TestEditorValidation(t *testing.T) {
 	}
 
 	st.draftName.Set("x")
-	st.draftAddr.Set("127.0.0.1:6379")
+	st.draftHost.Set("127.0.0.1")
+	st.draftPort.Set("6379")
 	st.draftDB.Set("20")
 	waitClickable(t, tr, "Save")
 	if err := tr.Click("Save"); err != nil {
@@ -299,22 +310,42 @@ func TestDeleteProfile(t *testing.T) {
 	}
 }
 
-func TestNormalizeAddr(t *testing.T) {
-	cases := []struct{ in, want string }{
-		{"127.0.0.1:6379", "127.0.0.1:6379"},
-		{"redis.internal", "redis.internal:6379"},
-		{" redis.internal:7000 ", "redis.internal:7000"},
-		{"[::1]:6379", "[::1]:6379"},
+func TestNormalizeHostPort(t *testing.T) {
+	cases := []struct{ host, port, want string }{
+		{"127.0.0.1", "6379", "127.0.0.1:6379"},
+		{"redis.internal", "", "redis.internal:6379"},
+		{" redis.internal ", "7000", "redis.internal:7000"},
+		{"::1", "6379", "[::1]:6379"},
+		{"[::1]", "6379", "[::1]:6379"},
 	}
 	for _, tc := range cases {
-		got, err := normalizeAddr(tc.in)
+		got, err := normalizeHostPort(tc.host, tc.port)
 		if err != nil || got != tc.want {
-			t.Fatalf("normalize(%q) = %q, %v; want %q", tc.in, got, err, tc.want)
+			t.Fatalf("normalizeHostPort(%q, %q) = %q, %v; want %q",
+				tc.host, tc.port, got, err, tc.want)
 		}
 	}
-	for _, bad := range []string{"", "host:99999", ":6379", "a b"} {
-		if _, err := normalizeAddr(bad); err == nil {
-			t.Fatalf("normalize(%q) = nil error, want one", bad)
+	for _, bad := range []struct{ host, port string }{
+		{"", "6379"}, {"a b", "6379"}, {"host", "99999"}, {"host", "x"},
+	} {
+		if _, err := normalizeHostPort(bad.host, bad.port); err == nil {
+			t.Fatalf("normalizeHostPort(%q, %q) = nil error, want one", bad.host, bad.port)
+		}
+	}
+}
+
+func TestSplitAddr(t *testing.T) {
+	cases := []struct{ in, host, port string }{
+		{"127.0.0.1:6379", "127.0.0.1", "6379"},
+		{"redis.internal", "redis.internal", "6379"},
+		{"[::1]:6379", "::1", "6379"},
+		{"", "", "6379"},
+	}
+	for _, tc := range cases {
+		host, port := splitAddr(tc.in)
+		if host != tc.host || port != tc.port {
+			t.Fatalf("splitAddr(%q) = %q, %q; want %q, %q",
+				tc.in, host, port, tc.host, tc.port)
 		}
 	}
 }

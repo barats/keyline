@@ -53,7 +53,8 @@ func inspectorHeader(st *State) {
 			ui.Text(func() string { return metaLine(st) }).Style(s.Of(
 				s.Font("monospace"), s.FontSize(fontFine),
 				s.TextColor(appPalette.muted),
-				s.Grow(1), s.MinWidth(0), s.NoWrap(true),
+				s.Grow(1), s.MinWidth(0),
+				s.MaxLines(2), s.Ellipsis("…"),
 			))
 		})
 
@@ -190,7 +191,7 @@ func stringEditor(st *State) {
 				primaryButton("Save", st.SaveStringValue)
 			})
 		})
-		ui.Show(func() bool { return st.stringEditor != nil }, func() {
+		ui.Show(func() bool { return st.stringEditorReady.Get() }, func() {
 			editor.View(st.stringEditor).Style(s.Of(s.Width(s.Fill), s.Height(s.Fill)))
 		})
 	})
@@ -467,13 +468,17 @@ func confirmDeleteKey(st *State) {
 		return
 	}
 	if st.settings.ConfirmDelete {
-		ok, err := mygoDialogConfirm(
-			"Delete key", "Delete "+key+"?",
-			"UNLINK removes the key from the server. This cannot be undone.",
-			"Delete")
-		if err != nil || !ok {
-			return
-		}
+		st.AskConfirm(confirmRequest{
+			Title:       "Delete key?",
+			Message:     "Delete " + key + "?",
+			Detail:      "UNLINK removes the key from the server. This cannot be undone.",
+			Action:      "Delete",
+			Destructive: true,
+		}, func() {
+			st.DeleteCurrentKey()
+			st.ctx.Toast("Key deleted")
+		}, nil)
+		return
 	}
 	st.DeleteCurrentKey()
 	st.ctx.Toast("Key deleted")

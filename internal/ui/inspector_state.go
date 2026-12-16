@@ -54,6 +54,7 @@ func (s *State) initInspectorSignals() {
 	s.ttlLeft = ui.NewSignal("")
 	s.stringMode = ui.NewSignal(StringModeRaw)
 	s.stringNote = ui.NewSignal("")
+	s.stringEditorReady = ui.NewSignal(false)
 	s.hashSort = ui.NewSignal(ui.SortOrder{})
 	s.zsetSort = ui.NewSignal(ui.SortOrder{})
 	// Derived row views the editors render: sorted copies of the window
@@ -185,12 +186,24 @@ func (s *State) openKey(name, typ string, create bool) {
 			}
 			if s.valueOverLimit(meta) {
 				// ADR 0005: over the threshold, loading is the user's
-				// call. The dialog runs on the main thread like every
-				// native confirm in this codebase.
-				if !confirmLoadAnyway(name, meta) {
-					s.CloseInspector()
-					return
-				}
+				// call.
+				s.AskConfirm(confirmRequest{
+					Title:   "Large value",
+					Message: "Load " + name + " anyway?",
+					Detail: fmt.Sprintf("This %s reports %d bytes / %d elements, over the large-value threshold. Loading it may take a while.",
+						meta.Type, meta.MemoryUsage, meta.Total),
+					Action: "Load anyway",
+				}, func() {
+					if s.inspectorGen.Load() != gen || s.inspectorKey.Get() != name {
+						return
+					}
+					s.loadInspectorWindow(sess, ctx, name, meta.Type, gen)
+				}, func() {
+					if s.inspectorGen.Load() == gen && s.inspectorKey.Get() == name {
+						s.CloseInspector()
+					}
+				})
+				return
 			}
 			s.loadInspectorWindow(sess, ctx, name, meta.Type, gen)
 		})
@@ -519,6 +532,7 @@ func (s *State) applyStringEditorMode(mode string) {
 func (s *State) setStringEditorText(text string) {
 	if s.stringEditor == nil {
 		s.stringEditor = &editor.State{Buffer: editor.NewBuffer(text)}
+		s.stringEditorReady.Set(true)
 		return
 	}
 	s.stringEditor.Buffer.Reset(text)
@@ -558,10 +572,21 @@ func (s *State) SetStringMode(mode string) {
 		}
 	}
 	if s.stringEditor != nil && s.stringEditor.Buffer.Modified() {
-		if !confirmDiscardStringEdits(mode) {
-			return
-		}
+		s.AskConfirm(confirmRequest{
+			Title:   "Switch view?",
+			Message: "Switch to the " + mode + " view?",
+			Detail:  "Switching views reloads the saved value; unsaved edits are discarded.",
+			Action:  "Switch",
+		}, func() {
+			s.applyStringMode(mode, value)
+		}, nil)
+		return
 	}
+	s.applyStringMode(mode, value)
+}
+
+// applyStringMode switches the editor once any dirty buffer is resolved.
+func (s *State) applyStringMode(mode, value string) {
 	s.stringMode.Set(mode)
 	s.stringNote.Set("")
 	s.setStringEditorText(stringText(value, mode))

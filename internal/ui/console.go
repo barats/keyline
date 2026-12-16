@@ -14,6 +14,27 @@ import (
 // (console_backend.go). The drawer stays mounted and slides via a
 // spring pose; the top edge is a scrub handle that drags the height.
 func consoleDrawer(st *State) {
+	// The drawer never grows past the room the workspace leaves it, so
+	// shrinking the window cannot let it cover the browser.
+	size := ui.Current().Size()
+	limit := func() float64 {
+		room := float64(size.Get().Height - stripH - headerHeight - 36 - bottomStripH - 120)
+		if room < 140 {
+			return 140
+		}
+		return room
+	}
+	ui.Watch(st.consoleHeight.Get, func(h, _ float64) {
+		if h > limit() {
+			st.consoleHeight.Set(limit())
+		}
+	})
+	ui.Watch(size.Get, func(_, _ ui.Size) {
+		if st.consoleHeight.Get() > limit() {
+			st.consoleHeight.Set(limit())
+		}
+	})
+
 	slide := ui.AnimateTo(func() float32 {
 		if st.consoleOpen.Get() {
 			return 0

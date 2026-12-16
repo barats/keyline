@@ -270,14 +270,14 @@ func (s *State) CloseActiveTab() {
 	if p, ok := s.profile(id); ok {
 		name = p.Name
 	}
-	result, err := mygoDialogConfirm(
-		"Close connection", "Disconnect "+name+"?",
-		"The tab closes and the connection drops; the profile stays saved.",
-		"Disconnect")
-	if err != nil || !result {
-		return
-	}
-	s.CloseTab(id)
+	s.AskConfirm(confirmRequest{
+		Title:   "Close connection?",
+		Message: "Disconnect " + name + "?",
+		Detail:  "The tab closes and the connection drops; the profile stays saved.",
+		Action:  "Disconnect",
+	}, func() {
+		s.CloseTab(id)
+	}, nil)
 }
 
 // CycleTab moves to the next (delta 1) or previous (delta -1) tab.
