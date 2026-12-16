@@ -10,7 +10,7 @@ import (
 
 // Root composes the redesigned window: the tree sidebar on the left, the
 // tabbed workspace (or the connections home) on the right, with the
-// connection sheet and the new-key panel over it.
+// connection editor, the new-key panel and branded dialogs over it.
 func Root(st *State) {
 	st.ctx = ui.Current()
 	c := ui.Current()
@@ -34,6 +34,8 @@ func Root(st *State) {
 	// inspector.
 	ui.Shortcut(0, ui.KeyEscape, func() {
 		switch {
+		case st.confirmOpen.Get():
+			st.ConfirmCancelled()
 		case st.editorOpen.Get():
 			st.CancelEditor()
 		case st.inspectorCreate.Get():
@@ -70,6 +72,7 @@ func Root(st *State) {
 		connectionSheet(st)
 		newKeyPanel(st)
 		consoleGatePanel(st)
+		confirmDialog(st)
 	})
 }
 

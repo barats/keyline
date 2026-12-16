@@ -73,6 +73,34 @@ func TestInspectorOpensStringKey(t *testing.T) {
 	}
 }
 
+func TestInspectorStringEditorMountsOnFirstOpen(t *testing.T) {
+	// The editor pane builds once, when the type lands; its guard must
+	// react to the editor being created by the async window load, or
+	// the first string key of a session shows an empty editor.
+	mr := miniredis.RunT(t)
+	if err := mr.Set("greeting", "hello world"); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := newTestState(t)
+	tr := newTester(st)
+	defer tr.Close()
+
+	openInspectorKey(t, st, tr, mr, "greeting")
+
+	if st.stringEditor == nil {
+		t.Fatal("string editor state missing after load")
+	}
+	if !st.stringEditorReady.Get() {
+		t.Fatal("string editor ready signal did not flip on the first load")
+	}
+	tr.Frame()
+	// The editor draws its buffer on the canvas; its a11y label is what
+	// the render can assert.
+	if !tr.HasText("Code editor") {
+		t.Fatalf("string editor view missing on first open: %v", tr.Texts())
+	}
+}
+
 func TestInspectorStringSaveKeepsTTL(t *testing.T) {
 	mr := miniredis.RunT(t)
 	if err := mr.Set("cfg", "old"); err != nil {

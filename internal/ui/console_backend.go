@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/barats/keyline/internal/redisdb"
-	"github.com/egoist/mygo"
 )
 
 // parseConsoleLine splits a command line on whitespace, honoring double
@@ -107,14 +106,18 @@ func (s *State) RunConsole(line string) {
 		return
 	case dangerConfirm:
 		if s.settings.ConsoleGateConfirm {
-			ok, err := mygoDialogConfirm(
-				"Dangerous command", "Run "+strings.Join(args, " ")+"?",
-				"This command can destroy data. The console asks every time; Settings can disable the ask or block these outright.",
-				"Run")
-			if err != nil || !ok {
-				s.appendTab(t.ProfileID, line, "Canceled.", true)
-				return
-			}
+			id := t.ProfileID
+			s.AskConfirm(confirmRequest{
+				Title:   "Dangerous command",
+				Message: "Run " + strings.Join(args, " ") + "?",
+				Detail:  "This command can destroy data. The console asks every time; Settings can disable the ask or block these outright.",
+				Action:  "Run",
+			}, func() {
+				s.runConsoleArgs(id, line, args)
+			}, func() {
+				s.appendTab(id, line, "Canceled.", true)
+			})
+			return
 		}
 	}
 	s.runConsoleArgs(t.ProfileID, line, args)
@@ -293,25 +296,6 @@ func formatReply(v any) string {
 	default:
 		return fmt.Sprintf("%v", r)
 	}
-}
-
-// mygoDialogConfirm shows the native confirm with destructive styling on
-// the first button; it returns true when the destructive one was chosen.
-func mygoDialogConfirm(title, message, detail, destructive string) (bool, error) {
-	result, err := mygo.Dialog.Message(mygo.MessageOptions{
-		Type:               mygo.MessageWarning,
-		Title:              title,
-		Message:            message,
-		Detail:             detail,
-		Buttons:            []string{destructive, "Cancel"},
-		DefaultButton:      1,
-		CancelButton:       1,
-		DestructiveButtons: []int{0},
-	})
-	if err != nil {
-		return false, err
-	}
-	return result.Button == 0, nil
 }
 
 var _ = redisdb.StatusDisconnected

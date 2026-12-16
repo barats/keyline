@@ -181,7 +181,7 @@ rename (`RENAME` with an `EXPIES`-style collision check on the target name), del
 | Inspector | header chrome + per-type editor; hash/zset as sortable `ui.Table`; string in `ui/editor` |
 | Console | collapsible bottom panel: input + scrollback |
 | Menus | `App.SetMenu` template: File (New Connection ⌘N, Settings ⌘,), View (Toggle Console ⌘J, Refresh ⌘R), Help (About, Open Log) |
-| Confirms | native `mygo.Dialog.Message` with destructive buttons |
+| Confirms | branded in-app `ui.Dialog` with the key mark and destructive buttons |
 | Theme | follows the OS; `mygo.Theme.SetSource` applies the override |
 | Icons | Lucide SVG set for cross-platform uniformity |
 

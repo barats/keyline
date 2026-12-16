@@ -41,7 +41,7 @@ func workspace(st *State, t *TabMemory) {
 }
 
 // tabStrip holds one tab per open connection (round 4): dot, name,
-// close; a ＋ opens the connection sheet; the leftmost button collapses
+// close; a ＋ opens the connection editor; the leftmost button collapses
 // the sidebar. Its empty areas drag the window (hidden title bar);
 // tabs and buttons keep their own presses. With the sidebar collapsed
 // the leading edge reserves the system window controls' room, which
@@ -257,7 +257,7 @@ func browserArea(st *State, t *TabMemory) {
 		ui.Split(t.SplitWidth,
 			func() { keyBrowser(st, t) },
 			func() { inspectorPane(st) },
-		).Limits(ui.SplitLimits{FirstMin: 280, FirstMax: 760}).
+		).Limits(ui.SplitLimits{FirstMin: 260, FirstMax: 760}).
 			Style(s.Of(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)))
 	}, func() { keyBrowser(st, t) })
 }

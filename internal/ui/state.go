@@ -18,6 +18,7 @@ import (
 
 	"github.com/barats/keyline/internal/redisdb"
 	"github.com/barats/keyline/internal/store"
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -83,11 +84,13 @@ type State struct {
 	// thread, and goroutines check it atomically. loadCancel cancels the
 	// open key's in-flight load (main-thread only). ttlStop ends the
 	// countdown ticker. stringEditor backs the string view
-	// (inspector_state.go).
-	inspectorGen atomic.Uint64
-	loadCancel   context.CancelFunc
-	ttlStop      chan struct{}
-	stringEditor *editor.State
+	// (inspector_state.go); stringEditorReady flips when the editor is
+	// first created, so the view's guard reacts to the async load.
+	inspectorGen      atomic.Uint64
+	loadCancel        context.CancelFunc
+	ttlStop           chan struct{}
+	stringEditor      *editor.State
+	stringEditorReady *ui.Signal[bool]
 
 	// Sidebar signals.
 	profiles   *ui.Signal[[]store.Profile]
@@ -144,6 +147,12 @@ type State struct {
 		Show()
 		Hide()
 	}
+	aboutWin *mygo.Window
+	// Branded confirmations (confirm.go); callbacks are main-thread only.
+	confirmOpen      *ui.Signal[bool]
+	confirmReq       *ui.Signal[confirmRequest]
+	confirmAction    func()
+	confirmCancel    func()
 	uiTabs           *ui.Signal[[]*TabMemory]
 	activeTabID      *ui.Signal[string]
 	treeOpen         *ui.Signal[map[string]bool]
@@ -166,20 +175,22 @@ type State struct {
 	themeOverride *ui.Signal[string]
 
 	// Connection editor signals.
-	editorOpen  *ui.Signal[bool]
-	editingID   *ui.Signal[string] // "" = a new connection
-	editorError *ui.Signal[string]
-	testState   *ui.Signal[TestState]
-	draftURI    *ui.Signal[string]
-	draftName   *ui.Signal[string]
-	draftAddr   *ui.Signal[string]
-	draftUser   *ui.Signal[string]
-	draftPass   *ui.Signal[string]
-	draftDB     *ui.Signal[string]
-	draftMode   *ui.Signal[string]
-	draftTLS    *ui.Signal[bool]
-	draftSNI    *ui.Signal[string]
-	draftNoTLSV *ui.Signal[bool]
+	editorOpen   *ui.Signal[bool]
+	editingID    *ui.Signal[string] // "" = a new connection
+	editorError  *ui.Signal[string]
+	testState    *ui.Signal[TestState]
+	draftURI     *ui.Signal[string]
+	draftURIOpen *ui.Signal[bool]
+	draftName    *ui.Signal[string]
+	draftHost    *ui.Signal[string]
+	draftPort    *ui.Signal[string]
+	draftUser    *ui.Signal[string]
+	draftPass    *ui.Signal[string]
+	draftDB      *ui.Signal[string]
+	draftMode    *ui.Signal[string]
+	draftTLS     *ui.Signal[bool]
+	draftSNI     *ui.Signal[string]
+	draftNoTLSV  *ui.Signal[bool]
 }
 
 // NewState loads profiles.json and returns the model.
@@ -211,6 +222,9 @@ func NewState(cfg Config) (*State, error) {
 	st.themeOverride = ui.NewSignal(settings.Theme)
 	st.createPanelOpen = ui.NewSignal(false)
 	st.settingsWin = nil
+	st.aboutWin = nil
+	st.confirmOpen = ui.NewSignal(false)
+	st.confirmReq = ui.NewSignal(confirmRequest{})
 	equal := func(a, b []store.Profile) bool {
 		if len(a) != len(b) {
 			return false
@@ -242,8 +256,10 @@ func NewState(cfg Config) (*State, error) {
 	st.editorError = ui.NewSignal("")
 	st.testState = ui.NewSignal(TestState{})
 	st.draftURI = ui.NewSignal("")
+	st.draftURIOpen = ui.NewSignal(false)
 	st.draftName = ui.NewSignal("")
-	st.draftAddr = ui.NewSignal("")
+	st.draftHost = ui.NewSignal("")
+	st.draftPort = ui.NewSignal("6379")
 	st.draftUser = ui.NewSignal("")
 	st.draftPass = ui.NewSignal("")
 	st.draftDB = ui.NewSignal("0")
@@ -356,16 +372,21 @@ func (s *State) EditProfile(id string) {
 }
 
 // CancelEditor closes the editor without saving.
-func (s *State) CancelEditor() { s.editorOpen.Set(false) }
+func (s *State) CancelEditor() {
+	s.editorOpen.Set(false)
+	s.draftURIOpen.Set(false)
+}
 
 func (s *State) setDraft(p store.Profile) {
 	s.draftURI.Set("")
+	s.draftURIOpen.Set(false)
 	s.draftName.Set(p.Name)
+	host, port := splitAddr("")
 	if len(p.Addrs) > 0 {
-		s.draftAddr.Set(p.Addrs[0])
-	} else {
-		s.draftAddr.Set("")
+		host, port = splitAddr(p.Addrs[0])
 	}
+	s.draftHost.Set(host)
+	s.draftPort.Set(port)
 	s.draftUser.Set(p.Username)
 	s.draftPass.Set("")
 	s.draftDB.Set(strconv.Itoa(p.DB))
@@ -729,7 +750,9 @@ func (s *State) ImportURI() {
 		s.editorError.Set(err.Error())
 		return
 	}
-	s.draftAddr.Set(u.Addr)
+	host, port := splitAddr(u.Addr)
+	s.draftHost.Set(host)
+	s.draftPort.Set(port)
 	s.draftTLS.Set(u.TLS)
 	if u.Username != "" {
 		s.draftUser.Set(u.Username)
@@ -741,6 +764,7 @@ func (s *State) ImportURI() {
 		s.draftDB.Set(strconv.Itoa(u.DB))
 	}
 	s.draftURI.Set("")
+	s.draftURIOpen.Set(false)
 	s.editorError.Set("")
 }
 
@@ -912,7 +936,7 @@ func (s *State) draftAsProfile() (p store.Profile, msg string, ok bool) {
 	if name == "" {
 		return p, "Name is required", false
 	}
-	addr, err := normalizeAddr(s.draftAddr.Get())
+	addr, err := normalizeHostPort(s.draftHost.Get(), s.draftPort.Get())
 	if err != nil {
 		return p, err.Error(), false
 	}
@@ -937,28 +961,41 @@ func (s *State) draftAsProfile() (p store.Profile, msg string, ok bool) {
 	return p, "", true
 }
 
-// normalizeAddr accepts host[:port], defaulting the port to 6379.
-func normalizeAddr(raw string) (string, error) {
-	addr := strings.TrimSpace(raw)
+// splitAddr splits a saved address into the editor's host and port;
+// an address without a port takes the Redis default.
+func splitAddr(addr string) (host, port string) {
+	addr = strings.TrimSpace(addr)
 	if addr == "" {
-		return "", fmt.Errorf("address is required — host:port")
+		return "", "6379"
 	}
-	if strings.ContainsAny(addr, " \t") {
-		return "", fmt.Errorf("address must be a single host:port")
+	if h, p, err := net.SplitHostPort(addr); err == nil {
+		return h, p
 	}
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		// No port given — keep the whole string as host.
-		return addr + ":6379", nil
-	}
+	return strings.TrimSuffix(strings.TrimPrefix(addr, "["), "]"), "6379"
+}
+
+// normalizeHostPort validates the editor's host and port and returns the
+// address the profile stores, bracketing IPv6 hosts as Redis URLs do.
+func normalizeHostPort(host, port string) (string, error) {
+	host = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(host, "["), "]"))
+	port = strings.TrimSpace(port)
 	if host == "" {
-		return "", fmt.Errorf("address needs a host before the port")
+		return "", fmt.Errorf("host is required")
+	}
+	if strings.ContainsAny(host, " \t") {
+		return "", fmt.Errorf("host must not contain spaces")
+	}
+	if port == "" {
+		port = "6379"
 	}
 	n, err := strconv.Atoi(port)
 	if err != nil || n < 1 || n > 65535 {
 		return "", fmt.Errorf("port must be a number from 1 to 65535")
 	}
-	return addr, nil
+	if strings.Contains(host, ":") {
+		return net.JoinHostPort(host, port), nil
+	}
+	return host + ":" + port, nil
 }
 
 func parseDB(raw string) (int, error) {

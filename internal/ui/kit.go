@@ -428,7 +428,7 @@ func segmented(selected *ui.Signal[int], labels []string, onChange func(int)) {
 	const height, inset, radius = 24, 2, 6
 	width := float32(0)
 	for _, l := range labels {
-		if w := ui.ShapeText(l, s.FontSize(fontSmall), 0).Width + 26; w > width {
+		if w := ui.ShapeText(l, s.FontSize(fontSmall), 0).Width + 20; w > width {
 			width = w
 		}
 	}
@@ -438,8 +438,9 @@ func segmented(selected *ui.Signal[int], labels []string, onChange func(int)) {
 	segTrack := s.LightDark(s.RGBA(0, 0, 0, 0.06), s.RGBA(255, 255, 255, 0.08))
 	segCapsule := s.LightDark(s.RGB(255, 255, 255), s.RGBA(255, 255, 255, 0.24))
 	segDivider := s.LightDark(s.RGBA(0, 0, 0, 0.13), s.RGBA(255, 255, 255, 0.13))
+	total := float32(n)*width + 2*inset
 	parts.Group.Style(
-		s.Height(height), s.Padding(inset), s.Radius(radius), s.Background(segTrack),
+		s.Width(total), s.Height(height), s.Padding(inset), s.Radius(radius), s.Background(segTrack),
 	).Draw(func(p *ui.Painter, r ui.Rect) {
 		pos := at.Get()
 		divider := ui.Current().Theme().Resolve(segDivider)

@@ -24,6 +24,8 @@ var (
 	streamSVG []byte
 	//go:embed icons/key.svg
 	keySVG []byte
+	//go:embed icons/keymark.svg
+	keyMarkSVG []byte
 	//go:embed icons/search.svg
 	searchSVG []byte
 	//go:embed icons/terminal.svg
@@ -56,6 +58,7 @@ var (
 	iconZSet     = ui.MustParseSVG(zsetSVG)
 	iconStream   = ui.MustParseSVG(streamSVG)
 	iconKey      = ui.MustParseSVG(keySVG)
+	iconKeyMark  = ui.MustParseSVG(keyMarkSVG)
 	iconSearch   = ui.MustParseSVG(searchSVG)
 	iconTerminal = ui.MustParseSVG(terminalSVG)
 	iconSettings = ui.MustParseSVG(settingsSVG)

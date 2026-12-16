@@ -17,14 +17,6 @@ import (
 // buildMenu assembles the application menu from templates wired to the
 // model's actions.
 func buildMenu(st *ui.State, log *Log) *mygo.Menu {
-	about := func(*mygo.MenuItem, *mygo.Window) {
-		_, _ = mygo.Dialog.Message(mygo.MessageOptions{
-			Type:    mygo.MessageInfo,
-			Title:   "About Keyline",
-			Message: "Keyline " + ui.Version,
-			Detail:  "A native, Redis-only desktop client. MIT licensed.",
-		})
-	}
 	openLog := func(*mygo.MenuItem, *mygo.Window) {
 		if path := log.Path(); path != "" {
 			_ = revealInFileManager(path)
@@ -35,7 +27,7 @@ func buildMenu(st *ui.State, log *Log) *mygo.Menu {
 			// The first item is the app menu on macOS.
 			Label: "Keyline",
 			Submenu: []*mygo.MenuItem{
-				{Role: mygo.RoleAbout},
+				{Label: "About Keyline", ID: "about", Click: func(*mygo.MenuItem, *mygo.Window) { st.OpenAbout() }},
 				mygo.Separator(),
 				{Role: mygo.RoleHide},
 				{Role: mygo.RoleQuit},
@@ -74,7 +66,6 @@ func buildMenu(st *ui.State, log *Log) *mygo.Menu {
 		{
 			Label: "Help",
 			Submenu: []*mygo.MenuItem{
-				{Label: "About Keyline", ID: "about", Click: about},
 				{Label: "Open Log", ID: "open-log", Click: openLog},
 			},
 		},
