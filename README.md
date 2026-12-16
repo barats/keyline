@@ -1,4 +1,8 @@
-# Keyline
+<div align="center">
+  <img src="resources/icon.png" width="120" alt="Keyline logo — a red key on a rounded tile">
+
+  # Keyline
+</div>
 
 A native, keyboard-first Redis client. Go draws the UI on the GPU through
 [MyGo](https://github.com/egoist/mygo); there is no web view and no Electron.
