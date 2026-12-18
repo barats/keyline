@@ -2,6 +2,7 @@ package redisdb
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -85,6 +86,7 @@ func (s *Session) LoadMeta(ctx context.Context, key string) (ValueMeta, error) {
 	if err != nil {
 		return ValueMeta{}, errors.New(DescribeError(err, s.addr()))
 	}
+	typ = s.DisplayType(typ)
 	meta := ValueMeta{Type: typ, MemoryUsage: -1, Total: -1}
 	if typ == "none" {
 		meta.Missing = true
@@ -197,6 +199,8 @@ func (s *Session) LoadWindow(ctx context.Context, key, typ string, cursor uint64
 		}
 	case "stream":
 		w.Total, err = client.XLen(ctx, key).Result()
+	case "json":
+		w.String, err = s.LoadJSON(ctx, key)
 	default:
 		err = fmt.Errorf("cannot edit values of type %s", typ)
 	}
@@ -466,6 +470,19 @@ func (s *Session) CreateKey(ctx context.Context, key, typ, a, b string, ttl time
 			return errors.New("the score must be a number, like 3.5 or -2")
 		}
 		err = client.ZAdd(ctx, key, redis.Z{Score: score, Member: a}).Err()
+	case "stream":
+		if a == "" {
+			return errors.New("enter a field name")
+		}
+		err = client.XAdd(ctx, &redis.XAddArgs{Stream: key, ID: "*", Values: []any{a, b}}).Err()
+	case "json":
+		if a == "" {
+			a = "{}"
+		}
+		if !json.Valid([]byte(a)) {
+			return errors.New("the value is not valid JSON")
+		}
+		err = client.Do(ctx, "JSON.SET", key, "$", a).Err()
 	default:
 		return fmt.Errorf("cannot create a key of type %s", typ)
 	}

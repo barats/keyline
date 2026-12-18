@@ -493,7 +493,7 @@ func (sc *Scanner) prefetch(targets []int, gen uint64) {
 			}
 			row := sc.rows[idx]
 			if t, err := cmds[i].typ.Result(); err == nil && t != "" && t != "none" {
-				row.Type = t
+				row.Type = sc.sess.DisplayType(t)
 			}
 			if d, err := cmds[i].pttl.Result(); err == nil {
 				row.TTLKnown = true
