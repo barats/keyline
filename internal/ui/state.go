@@ -88,6 +88,101 @@ type State struct {
 	// ctx is the window context, captured by the root view for Post.
 	ctx *ui.Context
 
+	// Streams (v0.3): window, consumer groups, selected group details and
+	// the composer/trim/group forms.
+	streamWin            *ui.Signal[redisdb.StreamWindow]
+	streamLoading        *ui.Signal[bool]
+	streamErr            *ui.Signal[string]
+	streamSel            *ui.Signal[string]
+	streamGroups         *ui.Signal[[]redisdb.StreamGroup]
+	streamGroupsLoaded   *ui.Signal[bool]
+	streamGroupsErr      *ui.Signal[string]
+	streamGroupSel       *ui.Signal[string]
+	streamConsumers      *ui.Signal[[]redisdb.StreamConsumer]
+	streamConsumersErr   *ui.Signal[string]
+	streamPending        *ui.Signal[redisdb.StreamPendingPage]
+	streamPendingLoading *ui.Signal[bool]
+	streamPendingErr     *ui.Signal[string]
+	streamPendingSel     *ui.Signal[string]
+	streamAddID          *ui.Signal[string]
+	streamAddField       *ui.Signal[string]
+	streamAddValue       *ui.Signal[string]
+	streamDraftFields    *ui.Signal[[]redisdb.HashEntry]
+	streamTrimOpen       *ui.Signal[bool]
+	streamTrimMode       *ui.Signal[string]
+	streamTrimThreshold  *ui.Signal[string]
+	streamTrimApprox     *ui.Signal[bool]
+	streamTrimErr        *ui.Signal[string]
+	streamGroupCreate    *ui.Signal[bool]
+	streamGroupName      *ui.Signal[string]
+	streamGroupStart     *ui.Signal[string]
+	streamGroupErr       *ui.Signal[string]
+	streamSetIDDraft     *ui.Signal[string]
+
+	// Tools (v0.3): one overlay sheet over the active workspace.
+	toolsOpen        *ui.Signal[bool]
+	toolsTab         *ui.Signal[string]
+	toolsProfile     string // profile the panel is scoped to (main thread)
+	toolsDB          int
+	slowLoading      *ui.Signal[bool]
+	slowErr          *ui.Signal[string]
+	slowEntries      *ui.Signal[[]redisdb.SlowLogEntry]
+	slowTotal        *ui.Signal[int64]
+	slowConfig       *ui.Signal[redisdb.SlowLogConfig]
+	slowLimit        *ui.Signal[int]
+	slowResetErr     *ui.Signal[string]
+	pubKind          *ui.Signal[string]
+	pubTarget        *ui.Signal[string]
+	pubSubscribed    *ui.Signal[bool]
+	pubErr           *ui.Signal[string]
+	pubMessages      *ui.Signal[[]pubMessage]
+	pubDropped       *ui.Signal[int]
+	pubPublishCh     *ui.Signal[string]
+	pubPublishBody   *ui.Signal[string]
+	pubPublishStatus *ui.Signal[string]
+	pubPublishErr    *ui.Signal[string]
+	pubMsgExpanded   *ui.Signal[string]
+	pubOpening       bool
+	pubSub           *redisdb.Subscriber
+	pubCancel        context.CancelFunc
+	pubQueue         chan redisdb.PubSubMessage
+	pubDropCount     atomic.Int64
+	pubGen           atomic.Uint64
+	slowGen          atomic.Uint64
+	infoGen          atomic.Uint64
+	memoryInfo       *ui.Signal[redisdb.MemoryInfo]
+	memoryInfoErr    *ui.Signal[string]
+	memoryScanResult *ui.Signal[redisdb.MemoryScanResult]
+	memoryScanning   *ui.Signal[bool]
+	memoryProgress   *ui.Signal[int]
+	memoryScanErr    *ui.Signal[string]
+	memoryCancel     context.CancelFunc
+	memoryGen        atomic.Uint64
+	replicaByProfile *ui.Signal[map[string]redisdb.ReplicationInfo]
+
+	// Data workflows (v0.3): JSON capability, export/import, duplicate.
+	jsonAvail       *ui.Signal[map[string]bool]
+	importOpen      *ui.Signal[bool]
+	importBusy      *ui.Signal[bool]
+	importFile      *ui.Signal[string]
+	importDoc       *ui.Signal[redisdb.ExportDocument]
+	importPlan      *ui.Signal[[]redisdb.ImportPlanItem]
+	importOverwrite *ui.Signal[bool]
+	importErr       *ui.Signal[string]
+	importResult    *ui.Signal[redisdb.ImportResult]
+	importDone      *ui.Signal[bool]
+	exportBusy      *ui.Signal[bool]
+	duplicateOpen   *ui.Signal[bool]
+	duplicateDraft  *ui.Signal[string]
+	duplicateErr    *ui.Signal[string]
+	duplicateBusy   *ui.Signal[bool]
+	duplicateSource string
+
+	// Optional test hooks overriding the native file dialogs (v0.3).
+	// nil means the app's default mygo.Dialog implementation.
+	pickSavePath func(defaultName string) (string, bool)
+	pickOpenPath func() (string, bool)
+
 	// mu guards sessions, scanners, which goroutines touch too.
 	mu       sync.Mutex
 	sessions map[string]*redisdb.Session
@@ -308,6 +403,9 @@ func NewState(cfg Config) (*State, error) {
 	st.paletteQuery = ui.NewSignal("")
 	st.paletteIndex = ui.NewSignal(0)
 	st.initInspectorSignals()
+	st.initStreamSignals()
+	st.initToolsSignals()
+	st.initDataSignals()
 	if cfg.ConsoleHistoryPath != "" {
 		h, err := store.LoadConsoleHistory(cfg.ConsoleHistoryPath)
 		if err != nil && cfg.Logger != nil {
@@ -443,6 +541,8 @@ func (s *State) SelectProfile(id string) {
 	if s.selectedID.Get() == id {
 		return
 	}
+	// The tools sheet is scoped to one connection; a switch ends it.
+	s.CloseTools()
 	// The inspector belongs to the profile's view; a switch ends it.
 	s.closeInspector()
 	s.selectedID.Set(id)
@@ -577,6 +677,9 @@ func (s *State) SetBrowserDB(db string) {
 	if sc == nil || s.browserRebind.Get() {
 		return
 	}
+	if s.toolsOpen.Get() {
+		s.CloseTools()
+	}
 	n, err := strconv.Atoi(db)
 	if err != nil || n < 0 || n > 15 {
 		return
@@ -623,9 +726,13 @@ func (s *State) BrowserLoadMore() {
 func (s *State) BrowserRefresh() {
 	s.browserSel.Clear()
 	s.browserSort.Set(ui.SortOrder{})
-	sc := s.scannerFor(s.selectedID.Get())
+	id := s.selectedID.Get()
+	sc := s.scannerFor(id)
 	if sc != nil {
 		sc.Refresh()
+	}
+	if id != "" {
+		s.refreshReplication(id)
 	}
 }
 
@@ -680,11 +787,18 @@ func (s *State) ConnectProfile(id string) {
 
 	go func() {
 		err := sess.Connect(sess.Context(), password)
+		if err == nil {
+			probeCtx, probeCancel := context.WithTimeout(sess.Context(), 5*time.Second)
+			sess.HasJSON(probeCtx)
+			probeCancel()
+		}
 		s.Post(func() {
 			if err == nil {
 				s.logf("connected to %s (%s)", firstAddr(p), p.Name)
+				s.setJSONAvail(id, sess.JSONAvailable())
 				s.markConnected(id)
 				s.startBrowser(id)
+				s.refreshReplication(id)
 			} else {
 				s.logf("connection to %s failed: %v", firstAddr(p), err)
 				s.setConnState(id, ConnState{Status: redisdb.StatusError, Message: err.Error()})
@@ -696,6 +810,11 @@ func (s *State) ConnectProfile(id string) {
 
 // DisconnectProfile closes the profile's session.
 func (s *State) DisconnectProfile(id string) {
+	if s.toolsProfile == id || s.toolsOpen.Peek() {
+		s.CloseTools()
+	}
+	s.dropReplication(id)
+	s.dropJSONAvail(id)
 	s.closeConsoleQueues(id)
 	s.mu.Lock()
 	sess := s.sessions[id]
@@ -960,6 +1079,7 @@ func (s *State) DeleteProfile(id string, confirm func() bool) {
 
 // Shutdown cancels every open session and scanner; the app calls it on quit.
 func (s *State) Shutdown() {
+	s.CloseTools()
 	s.stopTTLTicker()
 	s.mu.Lock()
 	sessions := s.sessions

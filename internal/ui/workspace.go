@@ -155,6 +155,8 @@ func contextHeader(st *State, t *TabMemory) {
 				return "—"
 			},
 		)
+		replicaChip(st, t.ProfileID)
+		quietButton("Tools", st.OpenTools)
 		quietButton("Close", st.CloseActiveTab)
 	})
 }
