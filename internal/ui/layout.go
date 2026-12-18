@@ -11,7 +11,7 @@ const (
 	bottomStripH float32 = 26 // the bottom hairline strip
 
 	// Version is the app version the sidebar footer and About show.
-	Version = "0.1.0"
+	Version = "0.2.0"
 )
 
 func fmtItoa(n int) string {

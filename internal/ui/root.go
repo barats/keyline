@@ -30,12 +30,14 @@ func Root(st *State) {
 		}
 	})
 
-	// Esc cascade: confirm → sheet → create-key panel → console gate →
-	// bulk TTL dialog → clear multi-selection → console → inspector.
+	// Esc cascade: confirm → palette → sheet → create-key panel → console
+	// gate → bulk TTL dialog → clear multi-selection → console → inspector.
 	ui.Shortcut(0, ui.KeyEscape, func() {
 		switch {
 		case st.confirmOpen.Get():
 			st.ConfirmCancelled()
+		case st.paletteOpen.Get():
+			st.ClosePalette()
 		case st.editorOpen.Get():
 			st.CancelEditor()
 		case st.createPanelOpen.Get():
@@ -61,6 +63,7 @@ func Root(st *State) {
 		ui.Shortcut(ui.Cmd, ui.Key1+ui.Key(n), func() { st.SelectTabN(n) })
 	}
 	ui.Shortcut(ui.Cmd, ui.KeyBackspace, func() { confirmDeleteKey(st) })
+	ui.Shortcut(ui.Cmd, ui.KeyP, st.OpenPalette)
 
 	root := ui.Row().Style(s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)))
 	root.Children(func() {
@@ -76,6 +79,7 @@ func Root(st *State) {
 		connectionSheet(st)
 		newKeyPanel(st)
 		bulkTTLPanel(st)
+		palettePanel(st)
 		consoleGatePanel(st)
 		confirmDialog(st)
 	})
