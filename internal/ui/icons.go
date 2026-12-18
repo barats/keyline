@@ -22,6 +22,8 @@ var (
 	zsetSVG []byte
 	//go:embed icons/waves.svg
 	streamSVG []byte
+	//go:embed icons/json.svg
+	jsonSVG []byte
 	//go:embed icons/key.svg
 	keySVG []byte
 	//go:embed icons/keymark.svg
@@ -53,6 +55,7 @@ var (
 	iconSet      = ui.MustParseSVG(layersSVG)
 	iconZSet     = ui.MustParseSVG(zsetSVG)
 	iconStream   = ui.MustParseSVG(streamSVG)
+	iconJSON     = ui.MustParseSVG(jsonSVG)
 	iconKey      = ui.MustParseSVG(keySVG)
 	iconKeyMark  = ui.MustParseSVG(keyMarkSVG)
 	iconSearch   = ui.MustParseSVG(searchSVG)
@@ -81,6 +84,8 @@ func typeGlyph(redisType string) *ui.SVG {
 		return iconZSet
 	case "stream":
 		return iconStream
+	case "json":
+		return iconJSON
 	default:
 		return iconKey
 	}

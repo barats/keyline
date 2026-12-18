@@ -30,14 +30,21 @@ func Root(st *State) {
 		}
 	})
 
-	// Esc cascade: confirm → palette → sheet → create-key panel → console
-	// gate → bulk TTL dialog → clear multi-selection → console → inspector.
+	// Esc cascade: confirm → palette → Tools → duplicate → import → editor →
+	// create-key panel → console gate → bulk TTL → clear multi-selection →
+	// console → inspector.
 	ui.Shortcut(0, ui.KeyEscape, func() {
 		switch {
 		case st.confirmOpen.Get():
 			st.ConfirmCancelled()
 		case st.paletteOpen.Get():
 			st.ClosePalette()
+		case st.toolsOpen.Get():
+			st.CloseTools()
+		case st.duplicateOpen.Get():
+			st.CancelDuplicate()
+		case st.importOpen.Get():
+			st.CancelImport()
 		case st.editorOpen.Get():
 			st.CancelEditor()
 		case st.createPanelOpen.Get():
@@ -82,6 +89,8 @@ func Root(st *State) {
 		palettePanel(st)
 		consoleGatePanel(st)
 		confirmDialog(st)
+		duplicateDialog(st)
+		importPanel(st)
 	})
 }
 
@@ -94,6 +103,7 @@ func mainArea(st *State) {
 			workspace(st, st.Tab(id))
 		})
 	}, func() { home(st) })
+	toolsSheet(st)
 }
 
 // newKeyPanel is the type-aware create-key panel (Tech_Design §6):
@@ -126,7 +136,7 @@ func newKeyPanel(st *State) {
 						Style(s.Height(28))
 				}).Description("With a starting entry the key is created now; leave it empty to create it on first edit.")
 				ui.Field("Type", func() {
-					ui.Select(st.createType, []string{"string", "hash", "list", "set", "zset"}).
+					ui.Select(st.createType, st.createTypeOptions).
 						Style(s.Height(28))
 				})
 				ui.Field("TTL", func() {
@@ -162,6 +172,19 @@ func newKeyPanel(st *State) {
 					})
 					ui.Field("Score", func() {
 						ui.TextInput(st.createB).Placeholder("1.5").Style(s.Height(28))
+					})
+				})
+				ui.Show(func() bool { return st.createType.Get() == "stream" }, func() {
+					ui.Field("Starting field", func() {
+						ui.TextInput(st.createA).Placeholder("field").Style(s.Height(28))
+					})
+					ui.Field("Starting value", func() {
+						ui.TextInput(st.createB).Placeholder("value").Style(s.Height(28))
+					})
+				})
+				ui.Show(func() bool { return st.createType.Get() == "json" }, func() {
+					ui.Field("Starting JSON", func() {
+						ui.TextInput(st.createA).Placeholder("{}").Style(s.Height(28))
 					})
 				})
 				ui.Show(func() bool { return st.createErr.Get() != "" }, func() {

@@ -307,6 +307,10 @@ var typeHues = map[string]typeHue{
 		text: s.LightDark(s.Hex("#b26a00"), s.Hex("#eebd60")),
 		wash: s.LightDark(s.RGBA(178, 106, 0, 0.12), s.RGBA(238, 189, 96, 0.16)),
 	},
+	"json": {
+		text: s.LightDark(s.Hex("#0f7b6c"), s.Hex("#5fd0bf")),
+		wash: s.LightDark(s.RGBA(15, 123, 108, 0.11), s.RGBA(95, 208, 191, 0.16)),
+	},
 	"unknown": {
 		text: s.LightDark(s.Hex("#8a8a92"), s.Hex("#8a8a92")),
 		wash: s.LightDark(s.RGBA(138, 138, 146, 0.10), s.RGBA(138, 138, 146, 0.14)),
@@ -481,6 +485,11 @@ func segmented(selected *ui.Signal[int], labels []string, onChange func(int)) {
 func plural(n int64, noun string) string {
 	if n == 1 {
 		return noun
+	}
+	if strings.HasSuffix(noun, "y") && len(noun) > 1 {
+		if prev := noun[len(noun)-2]; !strings.ContainsRune("aeiou", rune(prev)) {
+			return strings.TrimSuffix(noun, "y") + "ies"
+		}
 	}
 	return noun + "s"
 }

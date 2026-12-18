@@ -64,6 +64,10 @@ func inspectorHeader(st *State) {
 			ui.Spacer().Style(s.Grow(1))
 			quietDanger("Delete", func() { confirmDeleteKey(st) })
 		})
+		ui.Row().Style(s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(4))).Children(func() {
+			quietButton("Duplicate…", st.OpenDuplicateKey)
+			quietButton("Export", st.ExportInspectorKey)
+		})
 
 		ui.Show(st.renameOpen.Get, renameForm(st))
 		ui.Show(st.ttlEditOpen.Get, ttlForm(st))
@@ -167,6 +171,7 @@ func inspectorEditor(st *State) {
 	ui.Show(func() bool { return st.inspectorType.Get() == "set" }, func() { setEditor(st) })
 	ui.Show(func() bool { return st.inspectorType.Get() == "zset" }, func() { zsetEditor(st) })
 	ui.Show(func() bool { return st.inspectorType.Get() == "stream" }, func() { streamEditor(st) })
+	ui.Show(func() bool { return st.inspectorType.Get() == "json" }, func() { jsonEditor(st) })
 }
 
 // --- string ---------------------------------------------------------------
@@ -461,16 +466,6 @@ func zsetEditor(st *State) {
 			})
 		},
 		func() { inspectorFooter(st, "member") },
-	)
-}
-
-// streamEditor is the designed read-only stream view; stream editing
-// arrives after v0.2, and the meta line already shows the entry count.
-func streamEditor(st *State) {
-	emptyState(
-		"Streams arrive after 0.2",
-		"XADD, XRANGE and the entry table are designed; the meta line above already shows the entry count.",
-		nil,
 	)
 }
 

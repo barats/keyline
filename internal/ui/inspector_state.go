@@ -25,10 +25,9 @@ import (
 // String view modes (Tech_Design §6: raw / pretty-JSON / hex in
 // ui/editor). Hex is read-only: binary bytes edited as text corrupt.
 const (
-	StringModeRaw     = "raw"
-	StringModeJSON    = "json"
-	StringModeHex     = "hex"
-	streamPlaceholder = "Stream editing arrives after 0.2 — the entry count shows above."
+	StringModeRaw  = "raw"
+	StringModeJSON = "json"
+	StringModeHex  = "hex"
 )
 
 // --- signal setup -------------------------------------------------------
@@ -102,6 +101,7 @@ func (s *State) closeInspector() {
 	s.inspectorSaving.Set(false)
 	s.inspectorSel.Set("")
 	s.inspectorCreate.Set(false)
+	s.resetStreamState()
 	s.renameOpen.Set(false)
 	s.ttlEditOpen.Set(false)
 	s.ttlLeft.Set("")
@@ -153,6 +153,7 @@ func (s *State) openKey(name, typ string, create bool) {
 	s.inspectorSaving.Set(false)
 	s.inspectorSel.Set("")
 	s.inspectorCreate.Set(create)
+	s.resetStreamState()
 	s.renameOpen.Set(false)
 	s.ttlEditOpen.Set(false)
 	s.ttlDraft.Set("")
@@ -249,6 +250,10 @@ func (s *State) applyMeta(meta redisdb.ValueMeta) {
 
 // loadInspectorWindow loads the first window of the key's value.
 func (s *State) loadInspectorWindow(sess *redisdb.Session, ctx context.Context, key, typ string, gen uint64) {
+	if typ == "stream" {
+		s.loadStreamInto(sess, ctx, key, gen)
+		return
+	}
 	w, err := sess.LoadWindow(ctx, key, typ, 0, 0)
 	s.Post(func() {
 		if s.inspectorGen.Load() != gen || s.inspectorKey.Get() != key {
@@ -275,6 +280,9 @@ func (s *State) setWindow(w redisdb.ValueWindow) {
 	if w.Type == "string" {
 		s.resetStringEditor(w.String)
 	}
+	if w.Type == "json" {
+		s.resetJSONEditor(w.String)
+	}
 }
 
 // InspectorLoadMore continues the window: cursor pages for hash, set
@@ -289,6 +297,10 @@ func (s *State) InspectorLoadMore() {
 	}
 	key, typ := s.inspectorKey.Get(), s.inspectorType.Get()
 	if key == "" {
+		return
+	}
+	if typ == "stream" {
+		s.InspectorStreamLoadOlder()
 		return
 	}
 	w := s.inspectorWin.Get()
@@ -1258,7 +1270,12 @@ func (s *State) ConfirmCreateKey() {
 	}
 	typ := s.createType.Get()
 	switch typ {
-	case "string", "hash", "list", "set", "zset":
+	case "string", "hash", "list", "set", "zset", "stream":
+	case "json":
+		if !s.activeJSONAvailable() {
+			s.createErr.Set("RedisJSON is not available on this server.")
+			return
+		}
 	default:
 		s.createErr.Set("Pick a type to edit.")
 		return
@@ -1275,6 +1292,15 @@ func (s *State) ConfirmCreateKey() {
 	}
 	a := s.createA.Get()
 	b := s.createB.Get()
+	if typ == "json" {
+		if strings.TrimSpace(a) == "" {
+			a = "{}"
+		}
+		if !json.Valid([]byte(a)) {
+			s.createErr.Set("The starting value must be valid JSON.")
+			return
+		}
+	}
 	if typ == "zset" && a != "" {
 		if _, err := strconv.ParseFloat(strings.TrimSpace(b), 64); err != nil {
 			s.createErr.Set("The score must be a number, like 3.5 or -2.")

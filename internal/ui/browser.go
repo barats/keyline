@@ -336,6 +336,7 @@ func bulkBar(st *State) {
 			s.Font("monospace"), s.FontSize(fontSmall), s.TextColor(appPalette.muted),
 		))
 		quietButton("Set TTL", st.OpenBulkTTL)
+		quietButton("Export", st.ExportSelected)
 		quietButton("Copy names", st.CopySelectedNames)
 		quietDanger("Delete", st.AskBulkDelete)
 		quietButton("Clear", st.ClearBrowserSelection)
