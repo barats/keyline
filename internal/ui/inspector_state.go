@@ -47,6 +47,9 @@ func (s *State) initInspectorSignals() {
 	s.createType = ui.NewSignal("string")
 	s.createName = ui.NewSignal("")
 	s.createErr = ui.NewSignal("")
+	s.createA = ui.NewSignal("")
+	s.createB = ui.NewSignal("")
+	s.createTTL = ui.NewSignal("")
 	s.renameOpen = ui.NewSignal(false)
 	s.renameDraft = ui.NewSignal("")
 	s.ttlEditOpen = ui.NewSignal(false)
@@ -159,6 +162,8 @@ func (s *State) openKey(name, typ string, create bool) {
 	s.addB.Set("")
 	s.editDraft.Set("")
 	s.stringMode.Set(StringModeRaw)
+	s.stringJSON.Set("pretty")
+	s.stringTree.Set(map[string]bool{})
 	s.inspectorKey.Set(name)
 
 	if create {
@@ -1216,25 +1221,31 @@ func (s *State) DeleteCurrentKey() {
 
 // --- create-key flow ----------------------------------------------------
 
-// OpenCreateKey starts the create-key flow: a type chooser, then the
-// minimal editor (Tech_Design §6).
+// OpenCreateKey starts the create-key flow: the type-aware panel opens
+// with name, type, optional TTL and a type-specific starting entry
+// (Tech_Design §6).
 func (s *State) OpenCreateKey() {
 	s.createName.Set("")
 	s.createType.Set("string")
 	s.createErr.Set("")
-	s.inspectorCreate.Set(true)
-	s.inspectorKey.Set("")
+	s.createA.Set("")
+	s.createB.Set("")
+	s.createTTL.Set("")
+	s.createPanelOpen.Set(true)
 }
 
 // CancelCreateKey backs out of the create flow.
 func (s *State) CancelCreateKey() {
+	s.createPanelOpen.Set(false)
 	s.inspectorCreate.Set(false)
 	s.inspectorKey.Set("")
 	s.createErr.Set("")
 }
 
-// ConfirmCreateKey validates the name, refuses collisions (the first
-// save would silently overwrite), and opens the minimal editor.
+// ConfirmCreateKey validates the name, refuses collisions, and either
+// creates the key atomically with its starting entry (and opens the
+// inspector on it) or opens the pending-key editor when the entry is
+// empty (first edit creates it).
 func (s *State) ConfirmCreateKey() {
 	sess := s.inspectorSession()
 	if sess == nil {
@@ -1252,6 +1263,25 @@ func (s *State) ConfirmCreateKey() {
 		s.createErr.Set("Pick a type to edit.")
 		return
 	}
+	ttlRaw := strings.TrimSpace(s.createTTL.Get())
+	var ttl time.Duration
+	if ttlRaw != "" {
+		d, err := parseTTLInput(ttlRaw)
+		if err != nil {
+			s.createErr.Set(err.Error())
+			return
+		}
+		ttl = d
+	}
+	a := s.createA.Get()
+	b := s.createB.Get()
+	if typ == "zset" && a != "" {
+		if _, err := strconv.ParseFloat(strings.TrimSpace(b), 64); err != nil {
+			s.createErr.Set("The score must be a number, like 3.5 or -2.")
+			return
+		}
+		b = strings.TrimSpace(b)
+	}
 	s.createErr.Set("")
 	ctx, cancel := context.WithTimeout(sess.Context(), 5*time.Second)
 	defer cancel()
@@ -1264,6 +1294,17 @@ func (s *State) ConfirmCreateKey() {
 		s.createErr.Set(fmt.Sprintf("A key named %q already exists — rename it instead.", name))
 		return
 	}
+	if a != "" {
+		if err := sess.CreateKey(ctx, name, typ, a, b, ttl); err != nil {
+			s.createErr.Set(err.Error())
+			return
+		}
+		s.createPanelOpen.Set(false)
+		s.openKey(name, typ, false)
+		s.BrowserRefresh()
+		return
+	}
+	s.createPanelOpen.Set(false)
 	s.openKey(name, typ, true)
 }
 

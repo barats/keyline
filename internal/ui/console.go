@@ -82,54 +82,58 @@ func consoleDrawer(st *State) {
 			).FollowEnd().
 				Style(s.Of(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(4, 14, 6, 14)))
 			hairline(false)
-			// Input line.
+			// Input area: multiline (Enter runs, Shift+Enter inserts a
+			// newline) with persisted history on Up/Down.
 			ui.Row().Style(s.Of(
-				s.Width(s.Fill), s.Height(34),
-				s.Padding(0, 14, 0, 14), s.Align(s.Center), s.Gap(8),
+				s.Width(s.Fill),
+				s.Padding(4, 14, 4, 14), s.Align(s.Start), s.Gap(8),
 			)).Children(func() {
 				ui.Text(">_").Style(s.Of(
 					s.Font("monospace"), s.FontSize(fontMono),
 					s.FontWeight(s.Semibold), s.TextColor(appPalette.accent),
+					s.MarginTop(4),
 				))
-				ui.TextInput(activeConsoleInput(st)).
+				ui.TextArea(activeConsoleInput(st)).
+					Lines(1, 6).
 					Placeholder("redis command").
-					OnSubmit(func() {
-						t := st.A()
-						if t != nil {
-							st.RunConsole(t.Input().Get())
-							t.Input().Set("")
-						}
-					}).
-					Style(s.Of(
-						s.Grow(1), s.Height(26), s.MinHeight(26),
-						s.Background(s.Transparent), s.BorderWidth(0), s.Radius(0),
-						s.Font("monospace"), s.FontSize(fontMono),
-					)).
-					// Up/down walk the tab's history; the first Up
-					// keeps the draft typed so far (OnKey is last — it
-					// returns a plain Element).
-					OnKey(func(k ui.KeyEvent) bool {
-						if k.Mods != 0 {
-							return false
-						}
+					OnTextKey(func(k ui.TextKey) bool {
 						t := st.A()
 						if t == nil {
 							return false
 						}
+						if k.Key == ui.KeyEnter {
+							if k.Mods != 0 {
+								// Shift+Enter (or another modifier) breaks
+								// the line as a text area normally does.
+								return false
+							}
+							line := k.Text()
+							k.SetText("")
+							st.RunConsole(line)
+							return true
+						}
+						if k.Mods != 0 {
+							return false
+						}
 						switch k.Key {
 						case ui.KeyUp:
-							if line, ok := t.HistoryUp(t.Input().Get()); ok {
-								t.Input().Set(line)
+							if line, ok := t.HistoryUp(k.Text()); ok {
+								k.SetText(line)
 							}
 							return true
 						case ui.KeyDown:
 							if line, ok := t.HistoryDown(); ok {
-								t.Input().Set(line)
+								k.SetText(line)
 							}
 							return true
 						}
 						return false
-					})
+					}).
+					Style(s.Of(
+						s.Grow(1), s.MinHeight(26), s.MinWidth(80),
+						s.Background(s.Transparent), s.BorderWidth(0), s.Radius(0),
+						s.Font("monospace"), s.FontSize(fontMono),
+					))
 				iconButton(iconX, 12, "Close console", st.ToggleConsole)
 			})
 		})

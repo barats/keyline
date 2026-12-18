@@ -21,9 +21,9 @@ import (
 type TabMemory struct {
 	ProfileID string
 	Filter    string // restored into browserFilter on focus
-	Scope     string // client-side folder prefix on the workbench
 	OpenKey   string // remembered across switches; re-opened on focus
 
+	scope *ui.Signal[string] // client-side folder prefix on the workbench
 	lines *ui.Signal[[]ConsoleLine]
 	input *ui.Signal[string]
 
@@ -32,6 +32,20 @@ type TabMemory struct {
 	histPos   int
 	histDraft string
 }
+
+// ScopeSignal exposes the tab's folder-scope signal.
+func (t *TabMemory) ScopeSignal() *ui.Signal[string] {
+	if t.scope == nil {
+		t.scope = ui.NewSignal("")
+	}
+	return t.scope
+}
+
+// Scope reads the tab's current folder prefix (reactive in bindings).
+func (t *TabMemory) Scope() string { return t.ScopeSignal().Get() }
+
+// SetScope sets the tab's folder prefix.
+func (t *TabMemory) SetScope(scope string) { t.ScopeSignal().Set(scope) }
 
 // Lines exposes the tab's console scrollback signal.
 func (t *TabMemory) Lines() *ui.Signal[[]ConsoleLine] {
@@ -229,6 +243,13 @@ func (s *State) ensureTab(id string) {
 	t := &TabMemory{ProfileID: id}
 	t.Lines() // bind the signals on the main thread
 	t.Input()
+	t.ScopeSignal()
+	if s.consoleHist != nil {
+		if entries := s.consoleHist.Entries(id); len(entries) > 0 {
+			t.history = entries
+			t.histPos = len(entries)
+		}
+	}
 	s.uiTabs.Set(append(s.uiTabs.Get(), t))
 }
 

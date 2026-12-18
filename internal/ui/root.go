@@ -30,18 +30,22 @@ func Root(st *State) {
 		}
 	})
 
-	// Esc cascade: sheet → new-key panel → console gate → console →
-	// inspector.
+	// Esc cascade: confirm → sheet → create-key panel → console gate →
+	// bulk TTL dialog → clear multi-selection → console → inspector.
 	ui.Shortcut(0, ui.KeyEscape, func() {
 		switch {
 		case st.confirmOpen.Get():
 			st.ConfirmCancelled()
 		case st.editorOpen.Get():
 			st.CancelEditor()
-		case st.inspectorCreate.Get():
+		case st.createPanelOpen.Get():
 			st.CancelCreateKey()
 		case st.gateOpen.Get():
 			st.CancelConsoleGate()
+		case st.bulkTTLOpen.Get():
+			st.CancelBulkTTL()
+		case st.browserSel.Len() > 1:
+			st.ClearBrowserSelection()
 		case st.consoleOpen.Get():
 			st.ToggleConsole()
 		default:
@@ -71,6 +75,7 @@ func Root(st *State) {
 		}, func() { mainArea(st) })
 		connectionSheet(st)
 		newKeyPanel(st)
+		bulkTTLPanel(st)
 		consoleGatePanel(st)
 		confirmDialog(st)
 	})
@@ -87,9 +92,11 @@ func mainArea(st *State) {
 	}, func() { home(st) })
 }
 
-// newKeyPanel is the create-key panel (Tech_Design §6): name and type,
-// collision-checked against the server, then the inspector opens on the
-// empty key — the first edit creates it.
+// newKeyPanel is the type-aware create-key panel (Tech_Design §6):
+// name, type, optional TTL and a type-specific starting entry. With a
+// starting entry the key is created atomically and opened; with an empty
+// entry the inspector opens on a pending key and the first edit creates
+// it.
 func newKeyPanel(st *State) {
 	ui.Show(func() bool { return st.createPanelOpen.Get() }, func() {
 		ui.Box().Style(s.Of(
@@ -98,7 +105,7 @@ func newKeyPanel(st *State) {
 			s.Background(appPalette.cardShade),
 		)).Children(func() {
 			ui.Column().Style(s.Of(
-				s.Width(380),
+				s.Width(400),
 				s.Background(appPalette.bg),
 				s.Radius(radiusSheet),
 				s.Shadow(s.BoxShadow{Y: 8, Blur: 40, Color: appPalette.cardShade}),
@@ -113,10 +120,45 @@ func newKeyPanel(st *State) {
 				ui.Field("Key name", func() {
 					ui.TextInput(st.createName).Placeholder("session:12345").OnSubmit(st.ConfirmCreateKey).
 						Style(s.Height(28))
-				}).Description("The first edit creates it on the server.")
+				}).Description("With a starting entry the key is created now; leave it empty to create it on first edit.")
 				ui.Field("Type", func() {
 					ui.Select(st.createType, []string{"string", "hash", "list", "set", "zset"}).
 						Style(s.Height(28))
+				})
+				ui.Field("TTL", func() {
+					ui.TextInput(st.createTTL).Placeholder("Optional — 300, 90s, 5m, 2d").
+						Style(s.Height(28))
+				})
+				ui.Show(func() bool { return st.createType.Get() == "string" }, func() {
+					ui.Field("Starting value", func() {
+						ui.TextInput(st.createA).Placeholder("hello").Style(s.Height(28))
+					})
+				})
+				ui.Show(func() bool { return st.createType.Get() == "hash" }, func() {
+					ui.Field("Field", func() {
+						ui.TextInput(st.createA).Placeholder("field").Style(s.Height(28))
+					})
+					ui.Field("Value", func() {
+						ui.TextInput(st.createB).Placeholder("value").Style(s.Height(28))
+					})
+				})
+				ui.Show(func() bool { return st.createType.Get() == "list" }, func() {
+					ui.Field("First item", func() {
+						ui.TextInput(st.createA).Placeholder("item").Style(s.Height(28))
+					})
+				})
+				ui.Show(func() bool { return st.createType.Get() == "set" }, func() {
+					ui.Field("First member", func() {
+						ui.TextInput(st.createA).Placeholder("member").Style(s.Height(28))
+					})
+				})
+				ui.Show(func() bool { return st.createType.Get() == "zset" }, func() {
+					ui.Field("Member", func() {
+						ui.TextInput(st.createA).Placeholder("member").Style(s.Height(28))
+					})
+					ui.Field("Score", func() {
+						ui.TextInput(st.createB).Placeholder("1.5").Style(s.Height(28))
+					})
 				})
 				ui.Show(func() bool { return st.createErr.Get() != "" }, func() {
 					ui.Text(st.createErr).Style(s.Of(
@@ -126,14 +168,7 @@ func newKeyPanel(st *State) {
 				ui.Row().Style(s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(8))).Children(func() {
 					ui.Spacer().Style(s.Grow(1))
 					quietButton("Cancel", st.CancelCreateKey)
-					primaryButton("Create", func() {
-						name := st.createName.Get()
-						st.ConfirmCreateKey()
-						// The flow succeeded when the inspector took the name.
-						if st.inspectorKey.Get() == name {
-							st.CloseNewKey()
-						}
-					})
+					primaryButton("Create", st.ConfirmCreateKey)
 				})
 			})
 		})

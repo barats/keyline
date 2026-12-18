@@ -44,6 +44,9 @@ type Config struct {
 	// SettingsPath is where settings.json lives; empty keeps defaults
 	// in memory only.
 	SettingsPath string
+	// ConsoleHistoryPath is where console_history.json lives; empty
+	// keeps history in memory only.
+	ConsoleHistoryPath string
 	// Secrets is the secret service (ADR 0002).
 	Secrets *store.Secrets
 	// Settings holds the tunables (scan count, window cap); zero takes
@@ -66,6 +69,18 @@ type State struct {
 	doc          *store.Document
 	root         context.Context
 	logger       redisdb.Logger
+	consoleHist  *store.ConsoleHistory
+	browserView  *ui.Signal[string]
+	browserSort  *ui.Signal[ui.SortOrder]
+	browserSel   *ui.Set[string]
+	bulkTTLOpen  *ui.Signal[bool]
+	bulkTTLDraft *ui.Signal[string]
+	bulkTTLErr   *ui.Signal[string]
+	stringJSON   *ui.Signal[string]
+	stringTree   *ui.Signal[map[string]bool]
+	createA      *ui.Signal[string]
+	createB      *ui.Signal[string]
+	createTTL    *ui.Signal[string]
 
 	// ctx is the window context, captured by the root view for Post.
 	ctx *ui.Context
@@ -278,7 +293,24 @@ func NewState(cfg Config) (*State, error) {
 	st.browserSelected = ui.NewSignal("")
 	st.browserRebind = ui.NewSignal(false)
 	st.splitWidth = ui.NewSignal(float32(380))
+	st.browserView = ui.NewSignal("list")
+	st.browserSort = ui.NewSignal(ui.SortOrder{})
+	st.browserSel = ui.NewSet[string]()
+	st.bulkTTLOpen = ui.NewSignal(false)
+	st.bulkTTLDraft = ui.NewSignal("")
+	st.bulkTTLErr = ui.NewSignal("")
+	st.stringJSON = ui.NewSignal("pretty")
+	st.stringTree = ui.NewSignalFunc(map[string]bool{}, mapEqualBool)
 	st.initInspectorSignals()
+	if cfg.ConsoleHistoryPath != "" {
+		h, err := store.LoadConsoleHistory(cfg.ConsoleHistoryPath)
+		if err != nil && cfg.Logger != nil {
+			cfg.Logger.Logf("console history is unreadable (%v); starting with an empty history", err)
+		}
+		st.consoleHist = h
+	} else {
+		st.consoleHist = store.NewConsoleHistory()
+	}
 	return st, nil
 }
 
@@ -409,6 +441,7 @@ func (s *State) SelectProfile(id string) {
 	s.closeInspector()
 	s.selectedID.Set(id)
 	s.browserSelected.Set("")
+	s.browserSel.Clear()
 	s.browserErr.Set("")
 	s.mu.Lock()
 	sc := s.scanners[id]
@@ -456,6 +489,8 @@ func (s *State) startBrowser(id string) {
 
 	s.browserDB.Set(strconv.Itoa(p.DB))
 	s.browserSelected.Set("")
+	s.browserSel.Clear()
+	s.browserSort.Set(ui.SortOrder{})
 	s.browserErr.Set("")
 	s.browserCapped.Set(false)
 
@@ -519,6 +554,8 @@ func (s *State) scannerFor(id string) *redisdb.Scanner {
 // SetBrowserFilter debounces a new filter into the selected profile's
 // scan. The view calls it from a Watch on the filter signal.
 func (s *State) SetBrowserFilter(filter string) {
+	s.browserSel.Clear()
+	s.browserSort.Set(ui.SortOrder{})
 	sc := s.scannerFor(s.selectedID.Get())
 	if sc == nil {
 		return
@@ -560,6 +597,8 @@ func (s *State) SetBrowserDB(db string) {
 			}
 			s.browserDB.Set(db)
 			s.browserSelected.Set("")
+			s.browserSel.Clear()
+			s.browserSort.Set(ui.SortOrder{})
 			sc.Refresh()
 		})
 	}()
@@ -573,8 +612,11 @@ func (s *State) BrowserLoadMore() {
 	}
 }
 
-// BrowserRefresh restarts the selected profile's scan keeping the filter.
+// BrowserRefresh restarts the selected profile's scan keeping the filter;
+// the multi-selection and local sort reset with the fresh window.
 func (s *State) BrowserRefresh() {
+	s.browserSel.Clear()
+	s.browserSort.Set(ui.SortOrder{})
 	sc := s.scannerFor(s.selectedID.Get())
 	if sc != nil {
 		sc.Refresh()

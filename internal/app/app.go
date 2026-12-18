@@ -41,6 +41,10 @@ func New() (*App, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve settings path: %w", err)
 	}
+	historyPath, err := store.DefaultConsoleHistoryPath()
+	if err != nil {
+		return nil, fmt.Errorf("resolve console history path: %w", err)
+	}
 
 	if err := recoverCorruptProfiles(profilesPath, log); err != nil {
 		return nil, err
@@ -64,11 +68,12 @@ func New() (*App, error) {
 	})
 
 	state, err := ui.NewState(ui.Config{
-		ProfilesPath: profilesPath,
-		SettingsPath: settingsPath,
-		Secrets:      secrets,
-		Settings:     settings,
-		Logger:       log,
+		ProfilesPath:       profilesPath,
+		SettingsPath:       settingsPath,
+		ConsoleHistoryPath: historyPath,
+		Secrets:            secrets,
+		Settings:           settings,
+		Logger:             log,
 	})
 	if err != nil {
 		return nil, err
