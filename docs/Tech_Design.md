@@ -1,14 +1,18 @@
-# Keyline — Technical Design (0.1)
+# Keyline — Technical Design (0.2)
 
 Status: accepted 2026-12-08, from the design interview recorded in Appendix A; revised
-2026-12-16 to match the built 0.1 (milestones 1–6 merged).
+2026-12-16 to match the built 0.1 (milestones 1–6 merged); revised 2026-12-18 for v0.2
+(redesign and daily-loop depth), from the interview recorded in Appendix B. The delivery
+plan lives in [v0.2_Plan.md](./v0.2_Plan.md).
 
 Companion documents:
 
 - [Product_Design.md](./Product_Design.md) — product vision, scope, and feature list. It owns
   *what* Keyline is; this document owns *how*.
+- [v0.2_Plan.md](./v0.2_Plan.md) — the v0.2 scope, PR breakdown, and verification checklist.
 - [adr/0001](./adr/0001-native-ui-with-mygo.md) … [adr/0006](./adr/0006-testing-strategy.md) —
-  the architecture decisions and their trade-offs.
+  the architecture decisions and their trade-offs. The v0.2 UI choices are reversible design
+  decisions and revise this document in place rather than adding a new ADR.
 - [MyGo_Research.md](./MyGo_Research.md) — verified facts about the UI framework (fetched
   2026-12-08).
 
@@ -16,9 +20,9 @@ Companion documents:
 
 | Layer | Choice | Notes |
 | --- | --- | --- |
-| UI | MyGo `ui` package (native, GPU-drawn) | Pinned `v1.0.0-beta.6`; upgrades only at milestone boundaries (ADR 0001) |
+| UI | MyGo `ui` package (native, GPU-drawn) | Pinned `v1.0.0-beta.6`; the v0.2 redesign stays on the pin unless a missing primitive blocks it (Appendix B) |
 | Language | Go 1.27.4 | go.mod pins it; CI builds with `go-version-file: go.mod` |
-| Redis | `github.com/redis/go-redis/v9` | Direct + TLS in 0.1; Sentinel/Cluster/SSH stored in the schema, gated to 0.2 |
+| Redis | `github.com/redis/go-redis/v9` | Direct + TLS in 0.1 and v0.2; Sentinel/Cluster/SSH stored in the schema, gated post-0.2 |
 | Secrets | OS secret store via pure-Go routes | Keychain CLI / libsecret D-Bus / Windows Credential Manager (ADR 0002) |
 | Tests | miniredis (unit); Redis 8 + Valkey 8 + auth and TLS servers (integration) | ADR 0006 |
 | Lint | `golangci-lint` + `go vet` | CI gate on every merge |
@@ -57,24 +61,28 @@ github.com/barats/keyline
 │   │   └── tls.go               # TLS config builder
 │   ├── store/                   # persistence
 │   │   ├── profile.go           # profiles.json read/write
-│   │   ├── settings.go          # settings.json
+│   │   ├── settings.go          # settings.json (versioned from v0.2)
+│   │   ├── console_history.go   # console_history.json per-profile history (v0.2)
+│   │   ├── migrate.go           # version detection, backup-before-rewrite, migrations (v0.2)
 │   │   ├── uri.go               # redis:// / rediss:// URI import parsing
 │   │   └── secrets*.go          # shared core + keychain / libsecret / windows backends
 │   └── ui/                      # one flat package; never imports go-redis (ADR 0003)
 │       ├── root.go              # Root: sidebar | tabbed main, overlays, Esc cascade, shortcuts
 │       ├── state.go             # State: shared signals, profiles, tabs, settings
 │       ├── tabs.go              # TabMemory: per-tab filter, scope, open key, console scrollback
-│       ├── sidebar.go           # tree: connections → DBs → prefix folders → keys
+│       ├── sidebar.go           # connections → DBs only (v0.2)
 │       ├── home.go              # connections home shown when no tab is open
-│       ├── workspace.go         # browser | inspector split, bottom strip
+│       ├── workspace.go         # three-pane workspace: browser | inspector, bottom strip, docked console
+│       ├── browser.go           # v0.2: key table, List | Folders, sort, multi-select, bulk bar
+│       ├── palette.go           # v0.2: ⌘P command palette
 │       ├── sheet.go             # connection editor sheet (new + edit, URI import)
 │       ├── inspector.go         # inspector chrome and per-type editors
 │       ├── inspector_state.go   # inspector signals and actions (load, save, TTL, rename)
-│       ├── console.go           # console drawer: scrub header, scrollback, input
-│       ├── console_backend.go   # tokenizer, run loop, reply formatting, dangerous gate
+│       ├── console.go           # docked console drawer: resize handle, scrollback, multiline input
+│       ├── console_backend.go   # tokenizer, run loop, reply formatting, dangerous gate, history
 │       ├── settings.go          # settings window
 │       ├── about.go             # branded About window
-│       ├── confirm.go           # branded confirmation dialogs
+│       ├── confirm.go           # branded confirmation dialogs (incl. bulk delete and bulk TTL)
 │       ├── brand.go             # brand mark: the key tile behind About and the confirms
 │       ├── kit.go               # shared controls: buttons, fields, segmented, pills, palette, themes
 │       ├── icons.go             # embedded Lucide SVGs + the key mark (icons/)
@@ -93,7 +101,10 @@ The `ui` views grew as one flat package. The milestone-3 redesign replaced the s
 subpackage split wholesale (the old connections/browser/inspector/console subpackages never
 shipped), and the views share the app palette, the kit controls and the State signals as one
 product surface. The ADR 0003 rule survives unchanged: `internal/ui` never imports go-redis.
-`.certs/` holds locally generated TLS fixtures from `scripts/dev-redis.sh` and is gitignored.
+The v0.2 additions (`browser.go`, `palette.go`, `store/console_history.go`, `store/migrate.go`)
+follow the same flat-package layout; the exact file split can move as long as the package
+boundary and signal ownership stay as described here. `.certs/` holds locally generated TLS
+fixtures from `scripts/dev-redis.sh` and is gitignored.
 
 ## 3. Domain model
 
@@ -102,20 +113,27 @@ product surface. The ADR 0003 rule survives unchanged: `internal/ui` never impor
 ```json
 {
   "version": 1,
-  "id": "uuid",
-  "name": "staging",
-  "mode": "direct",
-  "addrs": ["127.0.0.1:6379"],
-  "username": "",
-  "db": 0,
-  "tls": { "enabled": false, "server_name": "", "insecure_skip_verify": false },
-  "secret_ref": "store:<profile-id>",
-  "password": "",
-  "created_at": "…",
-  "last_connected_at": "…",
-  "last_error": ""
+  "profiles": [
+    {
+      "id": "uuid",
+      "name": "staging",
+      "mode": "direct",
+      "addrs": ["127.0.0.1:6379"],
+      "username": "",
+      "db": 0,
+      "tls": { "enabled": false, "server_name": "", "insecure_skip_verify": false },
+      "secret_ref": "store:<profile-id>",
+      "password": "",
+      "created_at": "…",
+      "last_connected_at": "…",
+      "last_error": ""
+    }
+  ]
 }
 ```
+
+`profiles.json` stays at version 1 in v0.2 (no field changes); the migration loader still
+accepts it and backs it up before any rewrite.
 
 - `mode` accepts `direct` | `sentinel` | `cluster`; 0.1 creates and opens `direct` profiles
   only, and the editor offers direct mode alone.
@@ -134,16 +152,45 @@ the large-value guard and the visible-range prefetcher.
 
 ### Settings (`settings.json`)
 
+v0.2 writes `"version": 2`. Version 1 files (no version field) load with defaults for the
+new fields; the old file is copied to `settings.json.v1.bak` before the first rewrite.
+
 | Setting | Default | Notes |
 | --- | --- | --- |
+| Version | 2 | schema version, written from v0.2 |
 | Theme override | system | `light` / `dark` / `system` |
 | Scan count | 300 | `SCAN COUNT` |
 | Large-value threshold | 1 MB or 10,000 elements | whichever hits first |
 | Loaded-window cap | 200,000 rows | memory bound for the browser |
 | Console gate | confirm on, block off | ADR 0005 |
 | Confirm on delete | on | flush-class confirms cannot be disabled |
-| Console history length | 500 | in-session |
+| Console history length | 500 | cap for the persisted per-profile history |
 | Forbid plaintext secrets | off | refuses the file fallback when on |
+| Console height | 220 px | docked console drawer height, remembered (v0.2) |
+| Inspector width | 380 px | right-pane width, remembered (v0.2) |
+
+### Console history (`console_history.json`)
+
+Written at `0600` next to `profiles.json` as a map of profile id to an ordered list of
+commands (oldest first), capped at `console_history` entries per profile (oldest trimmed on
+append). Loaded when a profile's session opens; saved on command completion and on quit.
+Commands can carry sensitive values, so the file is never logged and never leaves the app
+data directory. Missing or malformed history degrades to an empty history with a log line,
+never a blocked startup.
+
+### Migration and backups (v0.2)
+
+`store/migrate.go` owns forward migration for `profiles.json` and `settings.json`:
+
+1. Read the file and detect its schema version (absent `version` on settings means 1;
+   profiles are version 1).
+2. If the version is older than current, copy the original bytes to
+   `<name>.v<old>.bak` (0600) in the same directory before writing anything.
+3. Migrate in memory, write the new file atomically, and log the migration at info level.
+4. Unknown/newer versions are refused with a visible error rather than overwritten.
+
+Downgrade is unsupported: 0.1 reading a v0.2 settings file ignores the new fields, which is
+acceptable for pre-1.0.
 
 ## 4. Concurrency model
 
@@ -168,14 +215,44 @@ the large-value guard and the visible-range prefetcher.
 4. `EndReached` continues the scan from the stored cursor ("load more"). The loaded window
    caps at 200,000 rows with a banner asking the user to refine the filter.
 5. `⌘R` refreshes the current scan window and keeps the filter (cursor resets).
-6. The sidebar tree lists DB 0–15 for standalone and sentinel profiles (`SELECT`); cluster
-   profiles show their single keyspace. Selecting a tree node switches the scan to that db.
-7. `RowLabel` type-ahead and `⌘K` focus-filter give the keyboard-first flow; `OnActivate`
-   opens the inspector.
+6. The sidebar lists DB 0–15 for standalone and sentinel profiles (`SELECT`); cluster
+   profiles show their single keyspace. Selecting a database switches the scan to it. The
+   sidebar no longer holds keys or prefix folders (v0.2).
+7. **List | Folders mode** (v0.2). List is the flat table with Type, Key, TTL and Size
+   columns. Folders groups the loaded rows by the first `:`-separated prefix segment (keys
+   without `:` stay at the root) with counts; clicking a group sets the tab's scope and
+   drills in, showing a breadcrumb and scope chip. The filter still applies inside a scope.
+   Both modes read the same scanner rows and follow the same cursor for load-more; the
+   loaded-window cap applies to both.
+8. **Sorting** (v0.2). Clicking a column header sorts the loaded rows by key, type, TTL or
+   size (ascending/descending); the cursor order stays authoritative for pagination, so the
+   table shows a subtle "sorted within loaded keys" hint while a sort is active. Sort resets
+   on filter change, database change and refresh. Sorting never triggers a server scan.
+9. **Multi-select** (v0.2). The selection is a set of key names beside the scanner's single
+   selected row. Cmd/Ctrl+click toggles a row, Shift+click selects the visible range from
+   the anchor, Cmd/Ctrl+A selects all loaded rows (bounded by the loaded-window cap). Esc
+   clears the selection when more than one row is selected. Selection clears on filter
+   change, database change and refresh. While multi-selected, the toolbar's right side
+   becomes a contextual bar: "N selected · Set TTL · Copy names · Delete · Clear".
+   - Bulk delete confirms with the count (not typed), then pipelines `UNLINK` in chunks and
+     reports partial failures inline.
+   - Bulk TTL opens a small input dialog (seconds, or "clear" for `PERSIST`), validates it,
+     and pipelines `EXPIRE` / `PERSIST` in chunks with inline error reporting.
+   - Copy names copies one key per line to the clipboard.
+10. **Command palette** (v0.2). ⌘P searches actions, connections, databases and the loaded
+    rows of the active tab. It reads loaded rows only and never starts its own scan;
+    selecting a key opens it in the inspector.
+11. `RowLabel` type-ahead and `⌘K` focus-filter give the keyboard-first flow; `OnActivate`
+    opens the inspector.
 
 ## 6. Value inspector
 
-Common chrome: key name (copyable) with a close action, type badge, and one meta line with
+The inspector is a full-height right pane beside the browser, resizable by a drag split
+with remembered width (`settings.inspector_width`, clamped to 280–760 and to the window).
+It opens on a single selected key or the create-key panel; closing it returns the browser
+to full width.
+
+Common chrome (v0.2): copyable key name with a close action, type badge, one meta line with
 `OBJECT ENCODING`, `MEMORY USAGE` when the server supports it, the value's size and the TTL
 countdown refreshed per second; Rename, TTL and Delete actions sit under it.
 
@@ -183,29 +260,45 @@ Before the first load of any value, the reported size (`STRLEN`, `LLEN`, `HLEN`,
 `ZCARD`) is checked against the threshold; over it, a confirmation offers to load anyway
 (ADR 0005).
 
-| Type | Load | Window | Edit operations (0.1) |
-| --- | --- | --- | --- |
-| String | `GET` | size guard | save via `SET … KEEPTTL` (TTL editable explicitly); raw / pretty-JSON / hex modes in `ui/editor` |
-| Hash | `HSCAN` page 500 | load more | add / edit / delete fields (`HSET`, `HDEL`); sortable `ui.Table` |
-| List | `LRANGE` 0–499 | load more | edit by index (`LSET`), push/pop (`LPUSH`, `RPUSH`, `LPOP`, `RPOP`), remove (`LREM`) |
-| Set | `SSCAN` page 500 | load more | add / remove members (`SADD`, `SREM`) |
-| Sorted set | `ZSCAN` page 500 | load more | add member, edit score (`ZADD`), remove (`ZREM`); rows sorted by score |
-| Stream | — | — | deferred to 0.2; inspector shows `XLEN` and a placeholder |
+Editing model (v0.2): every table edit commits to Redis immediately on confirm (click or
+Enter opens the cell, Enter/blur commits) with visible pending and error feedback on the
+row; add-row is inline at the end of the table, delete is per row (confirmed for bulk only
+when asked). Only the string editor stages behind an explicit Save button.
 
-Key operations in the browser and inspector: create key (name and type in a panel,
-collision-checked against the server; the first edit creates it), rename (`RENAME` with an
+| Type | Load | Window | Edit operations (v0.2) |
+| --- | --- | --- | --- |
+| String | `GET` | size guard | save via `SET … KEEPTTL` (TTL editable explicitly); Raw / JSON / Hex modes in `ui/editor`; JSON mode pretty-prints and offers a tree/pretty toggle when the value parses as JSON |
+| Hash | `HSCAN` page 500 | load more | inline add / edit / delete fields (`HSET`, `HDEL`); sortable `ui.Table` |
+| List | `LRANGE` 0–499 | load more | inline edit by index (`LSET`), push/pop (`LPUSH`, `RPUSH`, `LPOP`, `RPOP`), remove (`LREM`) |
+| Set | `SSCAN` page 500 | load more | inline add / remove members (`SADD`, `SREM`) |
+| Sorted set | `ZSCAN` page 500 | load more | inline add member, edit score (`ZADD`), remove (`ZREM`); rows sorted by score |
+| Stream | — | — | deferred post-0.2; inspector shows `XLEN` and a placeholder |
+
+Key operations in the browser and inspector: create key via the type-aware panel — name,
+type, optional TTL and a type-specific starting entry (string value; hash field + value;
+list item; set member; zset member + score). Confirming with a starting entry creates the
+key atomically (`SET`/`HSET`/`RPUSH`/`SADD`/`ZADD` + optional `EXPIRE`, collision-checked)
+and opens the inspector; confirming with an empty entry keeps the pending-key flow
+(collision-checked against the server, first edit creates it). Rename (`RENAME` with an
 `EXISTS` collision check on the target name), delete (`UNLINK`, confirmed), set or clear TTL
-(`EXPIRE` / `PERSIST`).
+(`EXPIRE` / `PERSIST`) unchanged.
 
 ## 7. Console
 
-- Single-line input (`ui.TextInput`); `Enter` runs, `up`/`down` walk in-session history (cap
-  500, from settings). Multiline and persisted history are 0.2.
+- Docked bottom drawer spanning the full workspace width below browser and inspector;
+  toggled by ⌘J and the bottom-strip CLI button (v0.2).
+- Drag-resizable by its handle, clamped to sensible min/max, height persisted as
+  `settings.console_height` and restored on launch.
+- Multiline input: `Enter` runs, `Shift+Enter` inserts a newline. The tokenizer treats
+  newlines as whitespace outside quotes, so a multi-line command runs as one Redis command.
+- History: per-profile, persisted to `console_history.json` (capped at the
+  `console_history` setting, oldest trimmed); `Up`/`Down` walk it in the input. History is
+  saved on each completed run and on quit; malformed history degrades to empty.
 - Input is tokenized (quotes respected) and run through the session on the active connection
   and current db.
 - Replies render as text: bulk strings raw, integers as numbers, nil as `(nil)`, arrays
   indented two spaces per level, errors inline in the danger color. The scrollback trims to
-  the console-history setting (default 500).
+  the console-history setting (default 500); the header carries Clear for the scrollback.
 - Dangerous-command gate per ADR 0005: `FLUSHDB` / `FLUSHALL` / `SHUTDOWN` require typing the
   command to confirm; `DEBUG` / `CONFIG SET` require a destructive-button confirm; the
   settings toggle blocks them outright when enabled.
@@ -214,40 +307,50 @@ collision-checked against the server; the first edit creates it), rename (`RENAM
 
 | Region | MyGo pieces |
 | --- | --- |
-| Main window | Hidden title bar with drag strips; horizontal `ui.Split` (tree sidebar, collapsible, 240–360 \| tabbed main); overlays live inside main |
-| Sidebar | Tree of saved connections → DBs → prefix folders → keys, with status dots and per-db counts; New Connection and Settings actions |
+| Main window | Hidden title bar with drag strips; horizontal `ui.Split` (sidebar, collapsible, 240–360 \| tabbed main); overlays live inside main |
+| Visual system | Refined palette and type scale in `kit.go`: sans UI text, monospace for keys/values/numbers, warm neutral palette, red accent, consistent radii/elevation, distinct hover/selected/focus states, one fixed density, OS-following light/dark with Settings override |
+| Sidebar | Flat list of saved connections (status dot, name, inline last error, hover edit action); active connection expands one level to DB 0–15 with key counts (single keyspace for cluster); footer Settings + version; no keys or prefix folders (v0.2) |
 | Main area | One tab per open connection (the workspace remounts per active tab); the connections home shows when no tab is open |
 | Connection editor | Sheet over main: Server / Authentication / Security sections, Name, Host + Port fields, Database, Import from URI, TLS switch; pinned footer with Test Connection and its status, Cancel, Save (Delete Connection when editing) |
-| Browser | filter field, New key, refresh, virtualized `ui.List`: type pill (`ui.Icon`, Lucide set), name, TTL, size; type-ahead via `RowLabel` |
-| Inspector | header chrome + per-type editor; hash/zset as sortable `ui.Table`; string in `ui/editor` with a Raw/JSON/Hex segmented control |
-| Console | drawer over the workspace with a scrub-to-resize header: scrollback + input + clear |
-| Menus | `App.SetMenu` template: app menu (About Keyline), File (New Connection ⌘N, Settings… ⌘,), Edit (platform roles), View (Toggle Console ⌘J, Refresh ⌘R), Help (Open Log) |
-| Confirms | branded in-window dialogs with the key mark; Enter stays off the destructive action; Esc cancels |
+| Browser | Toolbar: filter field, List \| Folders segmented control, New key, refresh, and the contextual bulk bar while multi-selected. List: virtualized `ui.List` table with clickable Type/Key/TTL/Size headers and a local-sort hint; Folders: prefix group rows with counts, breadcrumb and scope chip; type-ahead via `RowLabel` |
+| Inspector | Full-height resizable pane: header chrome, meta line, actions, per-type editor; hash/zset as sortable `ui.Table`; string in `ui/editor` with Raw/JSON/Hex and JSON tree toggle |
+| Console | Docked bottom drawer spanning the workspace: resize handle, header with Clear, scrollback, multiline input; height remembered |
+| Command palette | Modal overlay over main (⌘P): search field, grouped results for Actions, Connections, Databases, Keys (loaded window); arrow keys move, Enter runs, Esc closes |
+| Create-key panel | Modal panel with name, type, optional TTL and type-specific starting entry; collision check; confirm creates and opens the inspector, or opens a pending key when empty |
+| Menus | `App.SetMenu` template: app menu (About Keyline), File (New Connection ⌘N, Settings… ⌘,), Edit (platform roles), View (Command Palette ⌘P, Toggle Console ⌘J, Refresh ⌘R), Help (Open Log) |
+| Confirms | Branded in-window dialogs with the key mark; Enter stays off the destructive action; Esc cancels; bulk delete names the count; bulk TTL uses a small input dialog |
 | Theme | follows the OS; the Settings window pins light or dark, or returns to system |
 | About | branded About window (native alerts carry no icon) |
 | Icons | Lucide SVG set + Keyline's key mark, embedded from `internal/ui/icons/` |
 
 Empty and error states: no profiles → the connections home with a "New connection" call to
 action; empty keyspace → "Nothing in DB n" and a hint; scan in flight → visible indicator;
-auth failure → the sidebar row's dot turns danger and the connections home shows the last
-error inline on the row.
+auth failure → the sidebar row's dot turns danger and shows the last error inline; empty
+folder or filter scope → a scoped empty state with a clear-scope action; migration failure →
+visible error naming the file and backup, never a silent overwrite.
 
 ## 9. Keyboard map
 
-The menu bar carries ⌘N, ⌘R, ⌘J and ⌘, (menu accelerators); the window-only bindings below
-run through `ui.Shortcut`. `CmdOrCtrl` makes each work with ⌘ on macOS and Ctrl elsewhere;
-`ui.ShortcutText` renders the right glyphs per platform.
+The menu bar carries ⌘N, ⌘R, ⌘J, ⌘P and ⌘, (menu accelerators); the window-only bindings
+below run through `ui.Shortcut`. `CmdOrCtrl` makes each work with ⌘ on macOS and Ctrl
+elsewhere; `ui.ShortcutText` renders the right glyphs per platform.
 
 | Binding | Action |
 | --- | --- |
 | ⌘N | New connection |
 | ⌘K | Focus filter |
+| ⌘P | Open command palette (v0.2) |
 | ⌘R | Refresh scan window |
 | ⌘W | Close the active tab |
 | Ctrl+Tab | Cycle to the next tab |
 | ⌘1–⌘9 | Select tab n |
-| Enter | Open the selected key; confirm the focused field |
-| Esc | Cascade: confirm → editor sheet → create-key panel → console gate → console → inspector |
+| Enter | Open the selected key; confirm the focused field; run console input |
+| Shift+Enter | Insert a newline in console input (v0.2) |
+| Up / Down | Walk console history when the console input is focused |
+| Cmd/Ctrl+click | Toggle a key row in the multi-selection (v0.2) |
+| Shift+click | Select a range of key rows (v0.2) |
+| Cmd/Ctrl+A | Select all loaded key rows in the browser (v0.2) |
+| Esc | Cascade: confirm → palette → editor sheet → create-key panel → console gate → clear multi-selection → console → inspector |
 | ⌘⌫ | Delete key (confirmed) |
 | ⌘J | Toggle console |
 | ⌘, | Settings |
@@ -256,18 +359,23 @@ run through `ui.Shortcut`. `CmdOrCtrl` makes each work with ⌘ on macOS and Ctr
 
 | Kind | macOS | Linux | Windows |
 | --- | --- | --- | --- |
-| Profiles + settings | `~/Library/Application Support/keyline/` | `${XDG_CONFIG_HOME:-~/.config}/keyline/` | `%APPDATA%\keyline\` |
+| Profiles + settings + console history | `~/Library/Application Support/keyline/` | `${XDG_CONFIG_HOME:-~/.config}/keyline/` | `%APPDATA%\keyline\` |
+| Migration backups (`*.v1.bak`) | same directory as the migrated file | same | same |
 | Log | `~/Library/Logs/keyline/keyline.log` | `${XDG_STATE_HOME:-~/.local/state}/keyline/keyline.log` | `%LOCALAPPDATA%\keyline\logs\keyline.log` |
 | Passwords | Keychain | libsecret | Credential Manager |
 
-Log is plain text at info level: connection attempts, connection errors, command failures.
-Secrets and passwords are redacted. It rotates at 5 MB into one kept-aside file. Help → Open
-Log reveals it in the OS file manager.
+The app directory holds `profiles.json`, `settings.json`, and (from v0.2)
+`console_history.json`; all are written atomically and, where they can contain secrets or
+commands, at `0600`. Log is plain text at info level: connection attempts, connection
+errors, command failures, migration events (file names and versions only). Secrets,
+passwords and console commands are redacted. It rotates at 5 MB into one kept-aside file.
+Help → Open Log reveals it in the OS file manager.
 
 ## 11. Single-instance
 
 A lock socket (macOS/Linux) or named mutex (Windows) makes a second launch send "focus" to
-the running app and exit; focus forwarding is best-effort on macOS in 0.1, with polish in 0.2.
+the running app and exit; focus forwarding is best-effort on macOS in 0.1, with polish in a
+later milestone.
 
 ## 12. Testing and verification
 
@@ -281,13 +389,20 @@ the running app and exit; focus forwarding is best-effort on macOS in 0.1, with 
   (smoke, console, inspector, and regression tests for the polish work), per the smoke-test
   carve-out ADR 0006 kept open. The `automation` plugin rides behind the `e2e` build tag
   (`cmd/keyline/e2e.go`): an `MYGO_AUTOMATION` socket lets a driver script read the real
-  app's UI, act on it and capture windows for the manual passes.
+  app's UI, act on it and capture windows for the manual passes. v0.2 adds view-level tests
+  for the palette, multi-select and bulk actions, List | Folders and sorting, the type-aware
+  create-key panel, console multiline and persisted history, and sidebar simplification.
+- **Store tests (v0.2)**: migration from v1 settings and v1 profiles (backup written, values
+  preserved, defaults filled, newer versions refused) and console-history round-trip,
+  trimming and corruption fallback.
 - **CI** (GitHub Actions, `ci.yml`): `golangci-lint` + `go vet` + unit tests on a
   macOS/Linux/Windows matrix; integration job on Linux with Redis, Valkey, auth and TLS
   containers; smoke builds of every release target.
-- **Manual milestone pass**: connect → browse → filter → inspect → edit → delete → TTL →
-  console (including a gated command), plus the empty/error states in §8, on this Mac; the
-  owner dogfoods at milestone ends, driven through the automation socket where it helps.
+- **Manual v0.2 pass**: connect → browse → filter → List/Folders and scope → sort →
+  multi-select → bulk TTL/delete/copy → inspect → edit every type (including JSON
+  tree/pretty) → create key with a starting entry → console history/multiline/gate → ⌘P
+  palette → light/dark themes, plus the empty/error states in §8 and a 0.1-data migration
+  run, on this Mac through the automation socket where it helps.
 
 ## 13. Milestones
 
@@ -314,14 +429,35 @@ branches.
    startup/idle numbers from Apple Silicon and one Linux box. *Done when:* a fresh machine
    installs and runs the daily loop from the artifact.
 
-Sentinel, Cluster, SSH tunnels, stream editor, and the rest of the v1.1 list start after 0.1
-ships.
+7. **v0.2 docs and plan** — revise `Product_Design.md` and `Tech_Design.md` for v0.2 and add
+   `v0.2_Plan.md` with the PR breakdown and verification checklist. *Done when:* the docs
+   describe the settled interview decisions and match this file. (Merged first.)
+8. **v0.2 store and migration** — settings v2 (layout fields), backup-before-rewrite
+   migration for settings/profiles, `console_history.json` persistence, versioned release
+   identity. *Done when:* store tests cover migration, backups and history round-trips.
+9. **v0.2 shell redesign** — refined visual system tokens, simplified sidebar (connections
+   and DBs only), three-pane workspace (full-height key table and inspector), docked
+   resizable console with remembered height, inspector width persistence. *Done when:* the
+   shell matches §8 and both themes pass the manual layout pass.
+10. **v0.2 browser, inspector and console features** — List | Folders with breadcrumb and
+    scope, sortable columns with local-sort hint, multi-select with bulk bar and bulk
+    TTL/delete/copy dialogs, inline inspector editing feedback, string JSON tree/pretty
+    toggle, type-aware create-key panel, multiline console input with persisted history. *Done
+    when:* every §5–§7 flow works and view-level tests cover it.
+11. **v0.2 palette and release prep** — ⌘P command palette and menu item, README feature
+    list/keyboard map/screenshot update, version `0.2.0`, measured startup/idle re-check,
+    full verification pass. *Done when:* the §12 manual pass and CI are green and `main` is
+    release-ready at 0.2.0.
+
+Sentinel, Cluster, SSH tunnels, the stream editor, and the rest of the post-0.2 list start
+after v0.2 ships.
 
 ## 14. Packaging and identity
 
 - `mygo.json` owns the identity: name **Keyline**, identifier `cn.barats.keyline`, version
-  `0.1.0`, output in `build/`, Linux command `keyline` with native-UI packaging (no webview),
-  macOS 12.0 floor, Windows display name. The binary is `keyline`.
+  `0.2.0` (from the v0.2 release prep milestone), output in `build/`, Linux command `keyline`
+  with native-UI packaging (no webview), macOS 12.0 floor, Windows display name. The binary
+  is `keyline`.
 - `go tool mygo build` produces the platform artifacts; the MyGo CLI rides in go.mod as a Go
   tool, so no separate install is needed. `release.yml` fires on `v*` tags, checks the tag
   against `mygo.json`'s version, and uploads the macOS universal dmg, the Linux amd64/arm64
@@ -331,7 +467,8 @@ ships.
   notarization, and MyGo's delta auto-updater arrive with a certificate.
 - Repo `barats/keyline` is **private** for now; the owner flips it public (MIT, README-led)
   when ready.
-- Versioning: semver; first release `v0.1.0`.
+- Versioning: semver; `v0.1.0` shipped, `v0.2.0` is the redesign release. v0.2 stops at
+  release-ready `main`; tagging and publishing stay with the owner.
 
 ## 15. Risks and watch items
 
@@ -346,6 +483,18 @@ ships.
   only; the cursor order stays authoritative for pagination.
 - **Secret-store quirks** — Linux without libsecret degrades to the 0600 file fallback with a
   visible warning (ADR 0002).
+- **MyGo primitives for v0.2** — sortable table headers, modifier-click multi-selection,
+  JSON tree rendering, and the modal palette depend on MyGo widgets; verify each against
+  `MyGo_Research.md` and the pinned beta before building on it, and fall back to existing
+  primitives (custom rows, `ui.List` selection callbacks, scroll views) rather than
+  upgrading the pin unless blocked.
+- **Migration data loss** — mitigated by backup-before-rewrite, store tests, and refusing
+  newer schema versions instead of overwriting.
+- **Console history sensitivity** — `console_history.json` may contain values typed into
+  commands; keep it at 0600, out of logs, and trimmed to the configured cap.
+- **Footprint regression** — the redesign must re-measure startup and idle RSS on this Mac
+  before v0.2 is called release-ready; the README numbers are updated from the new
+  measurement.
 
 ## Appendix A — Settled decisions (interview of 2026-12-08)
 
@@ -365,7 +514,7 @@ cancellation, the size guard, and the scan pipeline; views never import go-redis
 100; scan count 300; loaded-window cap 200,000 with cursor-preserving load-more.
 
 **Editors**: value windows 500 elements (hash/zset/set/list), streams 100 entries when they
-arrive in 0.2; large-value guard 1 MB / 10,000 elements.
+arrive post-0.2; large-value guard 1 MB / 10,000 elements.
 
 **Safety**: UNLINK default; confirm gate on, full block opt-in; TLS skip-verify off and
 labeled; secrets via OS store with 0600 fallback, warning, and a forbid toggle.
@@ -383,3 +532,67 @@ tests, with view-level tests and the e2e automation harness as §12 describes).
 
 **Testing**: miniredis default; Redis 8 primary + Valkey secondary + auth and TLS servers
 via podman locally and containers in CI; integration env-gated.
+
+## Appendix B — Settled decisions (interview of 2026-12-18, v0.2)
+
+**Target and balance**: release-quality v0.2 that can be made public and used by outside
+developers; one coherent pass led by the UX redesign with bounded daily-loop features;
+stop at release-ready `main` (0.2.0, docs/README updated, CI green) and leave tagging and
+publishing to the owner.
+
+**Invariants**: native MyGo UI with no webview, keyboard-first flow, Redis-only scope, small
+footprint targets, destructive-action confirms, OS secret store, English-only UI. Stay on
+MyGo `v1.0.0-beta.6` unless the redesign is blocked by a missing primitive.
+
+**Redesign scope**: keep the key-mark brand and red accent; rework information architecture,
+interaction model and visual system (clearer type scale, deliberate neutral palette,
+consistent radii/elevation, distinct hover/selected/focus states, one fixed density, no
+density toggle).
+
+**Layout**: three panes — sidebar limited to connections and databases (flat connection
+list with status dot, inline last error, hover edit; active connection expands to DBs with
+counts; footer Settings/version; collapsible, 240–360), full-height key table, full-height
+resizable inspector with remembered width; console docked below the workspace. Keys and
+prefix folders leave the sidebar.
+
+**Browser**: List | Folders segmented control; List is a sortable table (Type, Key, TTL,
+Size; sorting within loaded rows with a hint, reset on refresh); Folders drills into prefix
+groups with breadcrumb and scope chip, filter applies inside a scope.
+
+**Multi-select**: Cmd/Ctrl+click toggle, Shift+click range, Cmd/Ctrl+A all loaded rows, Esc
+clears selection first when multi-selected; contextual bulk bar "N selected · Set TTL ·
+Copy names · Delete · Clear"; bulk delete confirms with count; bulk TTL opens an input
+dialog; selection clears on filter, DB change or refresh.
+
+**Inspector**: immediate per-operation writes with pending/error feedback; string editor
+keeps explicit Save with Raw / JSON / Hex and a JSON tree/pretty toggle; header with
+copyable name, type badge, meta line, Rename / TTL / Delete.
+
+**Console**: docked resizable drawer with remembered height, scrollback and clear header,
+multiline input (Enter runs, Shift+Enter newline), history persisted per profile up to the
+configured limit and navigated with Up/Down.
+
+**Command palette**: ⌘P (⌘K stays filter focus); searches actions, connections, databases
+and keys in the loaded scan window; never triggers its own scan; menu item added.
+
+**Create key**: type-aware panel — name, type, optional TTL, type-specific starting entry;
+confirm with a value creates atomically and opens the inspector; empty value keeps the
+pending-key flow.
+
+**Feature cut**: in — palette, multi-select + bulk actions, persisted multiline console
+history, string JSON tree/pretty, folder browsing, type-aware create key. Dropped from v0.2
+— duplicate key, connection folders, command favorites. Out — Sentinel, Cluster, SSH,
+streams, pub/sub, slow log, import/export.
+
+**Data**: versioned forward migration (settings v2 adds layout fields; profiles stay v1),
+backup-before-rewrite, no downgrade guarantee. Console history in `console_history.json`
+at 0600.
+
+**Docs and process**: revise `Product_Design.md` and `Tech_Design.md` in place (no new ADR
+for reversible UI choices); add `v0.2_Plan.md`; update README features, keyboard map and
+screenshot; implement in small feature branches merged to `main` with CI green.
+
+**Definition of done**: unit and UI tests pass, `golangci-lint`/`go vet` pass, 0.1 data
+migrates cleanly, manual pass through connect → browse → filter/folders → sort →
+multi-select bulk actions → inspect/edit every type → create key → console history/multiline
+→ palette → light/dark themes via the automation harness, README/version at 0.2.0.
