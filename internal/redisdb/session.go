@@ -57,6 +57,12 @@ type Session struct {
 	password string // retained for RebindDB; never leaves the package
 	db       int    // the client's current logical database
 	onChange func(Status, string)
+
+	// v0.3 per-connection caches: replication read on connect/refresh,
+	// RedisJSON capability probed once (0 unknown, 1 present, 2 absent).
+	repl      ReplicationInfo
+	replKnown bool
+	jsonProbe int
 }
 
 // NewSession makes a session for the profile, initially disconnected.
@@ -154,6 +160,9 @@ func (s *Session) Connect(ctx context.Context, password string) error {
 	s.client = client
 	s.password = password
 	s.db = opts.DB
+	s.repl = ReplicationInfo{}
+	s.replKnown = false
+	s.jsonProbe = 0
 	s.mu.Unlock()
 	s.setStatus(StatusConnected, "")
 	return nil
@@ -173,6 +182,9 @@ func (s *Session) Close() {
 	client := s.client
 	s.client = nil
 	s.password = ""
+	s.repl = ReplicationInfo{}
+	s.replKnown = false
+	s.jsonProbe = 0
 	s.cancel()
 	s.mu.Unlock()
 
