@@ -757,10 +757,10 @@ func TestWindowDragRegions(t *testing.T) {
 	}
 }
 
-// TestSidebarTreeShowsFoldersOnlyForTheActiveDb: the scanner serves one
-// DB, so expanding another DB must not render the active DB's rows as
-// if they were that DB's.
-func TestSidebarTreeShowsFoldersOnlyForTheActiveDb(t *testing.T) {
+// TestSidebarShowsConnectionsAndDatabasesOnly: v0.2's sidebar is a flat
+// connection list; the active connection expands one level to its
+// databases with counts, and keys/prefix folders stay in the browser.
+func TestSidebarShowsConnectionsAndDatabasesOnly(t *testing.T) {
 	mr := miniredis.RunT(t)
 	for _, k := range []string{"user:1", "user:2"} {
 		if err := mr.Set(k, "v"); err != nil {
@@ -777,21 +777,55 @@ func TestSidebarTreeShowsFoldersOnlyForTheActiveDb(t *testing.T) {
 	eventually(t, tr, func() bool { return len(st.browserRows.Get()) == 2 },
 		"the DB 0 rows did not reach the browser")
 
-	open := map[string]bool{"db:" + p.ID + "#0": true, "db:" + p.ID + "#1": true}
-	foldersFor := func(db int) int {
-		n := 0
-		for _, r := range st.dbRowsFor(p, open) {
-			if r.kind == kindFolder && r.db == db {
-				n++
+	rows := st.sideRows()
+	conns, dbs := 0, 0
+	for _, r := range rows {
+		switch r.kind {
+		case kindConn:
+			conns++
+		case kindDB:
+			dbs++
+		default:
+			t.Fatalf("unexpected sidebar row kind %d", r.kind)
+		}
+	}
+	if conns != 1 || dbs != 16 {
+		t.Fatalf("sidebar rows = %d connections, %d databases; want 1 and 16", conns, dbs)
+	}
+	// The active database row is highlighted and carries the fetched count.
+	eventually(t, tr, func() bool {
+		for _, r := range st.sideRows() {
+			if r.kind == kindDB && r.db == 0 {
+				return r.countOK && r.count == 2 && r.active
 			}
 		}
-		return n
+		return false
+	}, "DB 0 row did not receive its count")
+
+	// Keys never appear as sidebar rows.
+	for _, r := range st.sideRows() {
+		if strings.Contains(r.id, "user:") || strings.Contains(r.label, "user:") {
+			t.Fatalf("key leaked into the sidebar rows: %+v", r)
+		}
 	}
-	if got := foldersFor(0); got == 0 {
-		t.Fatal("the active DB expanded to no folders")
+}
+
+// TestSidebarShowsInlineLastError: a failed connection shows its error
+// inline on the sidebar row.
+func TestSidebarShowsInlineLastError(t *testing.T) {
+	st, _ := newTestState(t)
+	tr := newTester(st)
+	defer tr.Close()
+
+	p := store.NewProfile("broken")
+	p.LastError = "WRONGPASS invalid username-password pair"
+	st.doc.Profiles = append(st.doc.Profiles, p)
+	if err := st.refresh(); err != nil {
+		t.Fatal(err)
 	}
-	if got := foldersFor(1); got != 0 {
-		t.Fatalf("the inactive DB expanded to %d folders, want none", got)
+	tr.Frame()
+	if !tr.HasText("WRONGPASS invalid username-password pair") {
+		t.Fatalf("inline last error missing from sidebar: %v", tr.Texts())
 	}
 }
 

@@ -36,10 +36,6 @@ var (
 	xSVG []byte
 	//go:embed icons/refresh.svg
 	refreshSVG []byte
-	//go:embed icons/chevron-right.svg
-	chevronRightSVG []byte
-	//go:embed icons/chevron-down.svg
-	chevronDownSVG []byte
 	//go:embed icons/copy.svg
 	copySVG []byte
 	//go:embed icons/plus.svg
@@ -64,8 +60,6 @@ var (
 	iconSettings = ui.MustParseSVG(settingsSVG)
 	iconX        = ui.MustParseSVG(xSVG)
 	iconRefresh  = ui.MustParseSVG(refreshSVG)
-	iconChevronR = ui.MustParseSVG(chevronRightSVG)
-	iconChevronD = ui.MustParseSVG(chevronDownSVG)
 	iconCopy     = ui.MustParseSVG(copySVG)
 	iconPlus     = ui.MustParseSVG(plusSVG)
 	iconPencil   = ui.MustParseSVG(pencilSVG)

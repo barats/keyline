@@ -19,11 +19,10 @@ import (
 
 // TabMemory is one open tab's UI-side state.
 type TabMemory struct {
-	ProfileID  string
-	Filter     string              // restored into browserFilter on focus
-	Scope      string              // client-side folder prefix on the workbench
-	OpenKey    string              // remembered across switches; re-opened on focus
-	SplitWidth *ui.Signal[float32] // browser | inspector split
+	ProfileID string
+	Filter    string // restored into browserFilter on focus
+	Scope     string // client-side folder prefix on the workbench
+	OpenKey   string // remembered across switches; re-opened on focus
 
 	lines *ui.Signal[[]ConsoleLine]
 	input *ui.Signal[string]
@@ -122,7 +121,16 @@ func (s *State) initTabSignals() {
 	s.treeOpen = ui.NewSignalFunc(map[string]bool{}, mapEqualBool)
 	s.sidebarCollapsed = ui.NewSignal(false)
 	s.consoleOpen = ui.NewSignal(false)
-	s.consoleHeight = ui.NewSignal(float64(240))
+	consoleH := s.settings.ConsoleHeight
+	if consoleH <= 0 {
+		consoleH = 220
+	}
+	s.consoleHeight = ui.NewSignal(float64(consoleH))
+	inspectorW := s.settings.InspectorWidth
+	if inspectorW <= 0 {
+		inspectorW = 380
+	}
+	s.inspectorWidth = ui.NewSignal(float32(inspectorW))
 	s.consoleSeq = 0
 	s.gateOpen = ui.NewSignal(false)
 	s.gateDraft = ui.NewSignal("")
@@ -218,7 +226,7 @@ func (s *State) ensureTab(id string) {
 	if s.Tab(id) != nil {
 		return
 	}
-	t := &TabMemory{ProfileID: id, SplitWidth: ui.NewSignal(float32(440))}
+	t := &TabMemory{ProfileID: id}
 	t.Lines() // bind the signals on the main thread
 	t.Input()
 	s.uiTabs.Set(append(s.uiTabs.Get(), t))
@@ -396,14 +404,30 @@ func (s *State) MemoryOf(id string) int64 {
 	return -1
 }
 
+// saveSettings persists the in-memory settings when a path is
+// configured; tests with an in-memory State skip the write.
+func (s *State) saveSettings() {
+	if s.settingsPath == "" {
+		return
+	}
+	if err := store.SaveSettings(s.settingsPath, s.settings); err != nil {
+		s.logf("saving settings failed: %v", err)
+	}
+}
+
 // SetThemeOverride pins light or dark, or follows the system again, and
 // persists the choice.
 func (s *State) SetThemeOverride(v string) {
 	s.settings.Theme = v
 	s.themeOverride.Set(v)
-	if err := store.SaveSettings(s.settingsPath, s.settings); err != nil {
-		s.logf("saving settings failed: %v", err)
-	}
+	s.saveSettings()
+}
+
+// SaveLayoutSetting applies fn to the settings and persists them without
+// touching the running scanners (remembered pane sizes, console height).
+func (s *State) SaveLayoutSetting(fn func(*store.Settings)) {
+	fn(&s.settings)
+	s.saveSettings()
 }
 
 // SaveSettingsFields applies fn to the settings, persists them, and
@@ -412,9 +436,7 @@ func (s *State) SetThemeOverride(v string) {
 // at their point of use and need no re-application.
 func (s *State) SaveSettingsFields(fn func(*store.Settings)) {
 	fn(&s.settings)
-	if err := store.SaveSettings(s.settingsPath, s.settings); err != nil {
-		s.logf("saving settings failed: %v", err)
-	}
+	s.saveSettings()
 	s.mu.Lock()
 	scanners := make([]*redisdb.Scanner, 0, len(s.scanners))
 	for _, sc := range s.scanners {

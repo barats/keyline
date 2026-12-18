@@ -28,7 +28,7 @@ const (
 	StringModeRaw     = "raw"
 	StringModeJSON    = "json"
 	StringModeHex     = "hex"
-	streamPlaceholder = "Stream editing arrives in 0.2 — the entry count shows above."
+	streamPlaceholder = "Stream editing arrives after 0.2 — the entry count shows above."
 )
 
 // --- signal setup -------------------------------------------------------

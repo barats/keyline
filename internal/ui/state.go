@@ -158,6 +158,7 @@ type State struct {
 	treeOpen         *ui.Signal[map[string]bool]
 	sidebarCollapsed *ui.Signal[bool]
 	sidebarWidth     *ui.Signal[float32]
+	inspectorWidth   *ui.Signal[float32]
 	consoleOpen      *ui.Signal[bool]
 	consoleHeight    *ui.Signal[float64]
 	consoleSeq       int
@@ -503,6 +504,9 @@ func (s *State) startBrowser(id string) {
 	s.scanners[id] = sc
 	s.mu.Unlock()
 	sc.Refresh()
+	// The active connection expands to its databases in the sidebar, so
+	// their key counts load with the session.
+	s.fetchDBSizes(id)
 }
 
 // scannerFor returns the profile's live scanner, or nil.

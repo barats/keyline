@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/barats/keyline/internal/redisdb"
+	"github.com/barats/keyline/internal/store"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -35,8 +36,8 @@ func workspace(st *State, t *TabMemory) {
 		hairline(false)
 		toolbar(st, t)
 		browserArea(st, t)
-		bottomStrip(st, t)
 		consoleDrawer(st)
+		bottomStrip(st, t)
 	})
 }
 
@@ -233,31 +234,24 @@ func scopedRows(st *State, t *TabMemory) []redisdb.KeyRow {
 	return out
 }
 
-// browserArea is the browser alone, or beside the inspector in a split.
-// The split's first-pane width persists per tab; a watch clamps it when
-// the window or the sidebar shrinks so the inspector stays on the window.
+// browserArea is the full-height browser alone, or beside the
+// full-height inspector in a split. The split measures the inspector
+// pane (Second) so its remembered width in settings stays stable as the
+// window grows; the split's limits clamp it when the window narrows.
 func browserArea(st *State, t *TabMemory) {
-	c := ui.Current()
-	size := c.Size()
-	avail := ui.NewMemo(func() float32 {
-		side := float32(0)
-		if !st.sidebarCollapsed.Get() {
-			side = st.sidebarWidth.Get()
+	ui.Watch(st.inspectorWidth.Get, func(w, _ float32) {
+		if w <= 0 {
+			return
 		}
-		return size.Get().Width - side
-	})
-	ui.Watch(avail.Get, func(a, _ float32) {
-		const inspectorMin = 260
-		if max := a - inspectorMin; max > 0 && t.SplitWidth.Get() > max {
-			t.SplitWidth.Set(max)
-		}
+		st.SaveLayoutSetting(func(set *store.Settings) { set.InspectorWidth = int(w) })
 	})
 	open := func() bool { return st.inspectorKey.Get() != "" || st.inspectorCreate.Get() }
 	ui.Show(open, func() {
-		ui.Split(t.SplitWidth,
+		ui.Split(st.inspectorWidth,
 			func() { keyBrowser(st, t) },
 			func() { inspectorPane(st) },
-		).Limits(ui.SplitLimits{FirstMin: 260, FirstMax: 760}).
+		).Second().
+			Limits(ui.SplitLimits{FirstMin: 320, SecondMin: 280, SecondMax: 760}).
 			Style(s.Of(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)))
 	}, func() { keyBrowser(st, t) })
 }
@@ -336,7 +330,7 @@ func keyRowView(st *State, k redisdb.KeyRow, row ui.ListRow) {
 	r.Children(func() {
 		typePill(func() string { return k.Type })
 		ui.Text(k.Name).Style(s.Of(
-			s.FontSize(fontUI), s.Grow(1), s.MinWidth(0),
+			s.Font("monospace"), s.FontSize(fontMono), s.Grow(1), s.MinWidth(0),
 			s.NoWrap(true), s.TextColor(appPalette.text),
 		))
 		ui.Text(formatTTLRow(k)).Style(s.Of(

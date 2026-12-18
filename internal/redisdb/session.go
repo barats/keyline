@@ -288,7 +288,7 @@ func (s *Session) DBSizes(ctx context.Context, dbs []int) (map[int]int64, error)
 		return nil, errors.New("session is not connected")
 	}
 	cluster := p.Mode == store.ModeCluster
-	out := make(map[int]int64, len(dbs))
+	sizes := make([]int64, len(dbs))
 	errs := make([]error, len(dbs))
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 4)
@@ -301,7 +301,7 @@ func (s *Session) DBSizes(ctx context.Context, dbs []int) (map[int]int64, error)
 				errs[i] = err
 				continue
 			}
-			out[db] = n
+			sizes[i] = n
 			continue
 		}
 		wg.Add(1)
@@ -324,10 +324,16 @@ func (s *Session) DBSizes(ctx context.Context, dbs []int) (map[int]int64, error)
 				errs[i] = err
 				return
 			}
-			out[db] = n
+			sizes[i] = n
 		}(i, db)
 	}
 	wg.Wait()
+	out := make(map[int]int64, len(dbs))
+	for i, db := range dbs {
+		if errs[i] == nil {
+			out[db] = sizes[i]
+		}
+	}
 	for _, err := range errs {
 		if err != nil {
 			return out, err

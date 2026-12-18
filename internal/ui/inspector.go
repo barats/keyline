@@ -38,7 +38,7 @@ func inspectorHeader(st *State) {
 				s.Width(14), s.Height(14), s.TextColor(appPalette.muted),
 			))
 			ui.Text(st.inspectorKey).Style(s.Of(
-				s.FontSize(fontUI), s.FontWeight(s.Semibold),
+				s.Font("monospace"), s.FontSize(fontMono), s.FontWeight(s.Semibold),
 				s.Grow(1), s.MinWidth(0), s.NoWrap(true),
 			))
 			ui.Show(st.inspectorLoading.Get, func() { ui.Spinner().Style(s.Height(14)) })
@@ -285,13 +285,13 @@ func listEditor(st *State) {
 		},
 		func() {
 			ui.List(st.listRows,
-				func(e redisdb.ListEntry) string { return strconvItoa(e.Index) },
+				func(e redisdb.ListEntry) string { return strconv.Itoa(e.Index) },
 				func(e redisdb.ListEntry, _ ui.ListRow) {
 					ui.Row().Style(s.Of(
 						s.Width(s.Fill), s.Height(s.Fill),
 						s.Align(s.Center), s.Gap(10), s.PaddingX(6),
 					)).Children(func() {
-						ui.Text(strconvItoa(e.Index)).Style(s.Of(
+						ui.Text(strconv.Itoa(e.Index)).Style(s.Of(
 							s.Font("monospace"), s.FontSize(fontFine),
 							s.TextColor(appPalette.faint), s.Width(44),
 							s.TextAlign(s.End),
@@ -424,10 +424,10 @@ func zsetEditor(st *State) {
 }
 
 // streamEditor is the designed read-only stream view; stream editing
-// arrives in 0.2, and the meta line already shows the entry count.
+// arrives after v0.2, and the meta line already shows the entry count.
 func streamEditor(st *State) {
 	emptyState(
-		"Streams arrive in 0.2",
+		"Streams arrive after 0.2",
 		"XADD, XRANGE and the entry table are designed; the meta line above already shows the entry count.",
 		nil,
 	)

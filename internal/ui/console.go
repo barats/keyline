@@ -2,59 +2,49 @@ package ui
 
 import (
 	"strconv"
-	"time"
 
+	"github.com/barats/keyline/internal/store"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-// consoleDrawer slides up from the bottom strip: scrollback above, the
-// input line below, mono throughout. Content belongs to the active tab;
-// commands run against that tab's session through the gates
-// (console_backend.go). The drawer stays mounted and slides via a
-// spring pose; the top edge is a scrub handle that drags the height.
+// consoleDrawer is the docked bottom drawer (v0.2): it spans the full
+// workspace width below the browser and inspector, above the bottom
+// strip. The header carries the title and Clear, the top edge is a
+// scrub handle that drags the height, and the height is remembered in
+// settings. Content belongs to the active tab; commands run against that
+// tab's session through the gates (console_backend.go).
 func consoleDrawer(st *State) {
-	// The drawer never grows past the room the workspace leaves it, so
-	// shrinking the window cannot let it cover the browser.
-	size := ui.Current().Size()
-	limit := func() float64 {
-		room := float64(size.Get().Height - stripH - headerHeight - 36 - bottomStripH - 120)
-		if room < 140 {
-			return 140
+	ui.Show(st.consoleOpen.Get, func() {
+		// The drawer never grows past the room the workspace leaves it,
+		// so shrinking the window cannot squeeze the browser out.
+		size := ui.Current().Size()
+		limit := func() float64 {
+			room := float64(size.Get().Height - stripH - headerHeight - 36 - bottomStripH - 120)
+			if room < 140 {
+				return 140
+			}
+			return room
 		}
-		return room
-	}
-	ui.Watch(st.consoleHeight.Get, func(h, _ float64) {
-		if h > limit() {
-			st.consoleHeight.Set(limit())
-		}
-	})
-	ui.Watch(size.Get, func(_, _ ui.Size) {
-		if st.consoleHeight.Get() > limit() {
-			st.consoleHeight.Set(limit())
-		}
-	})
+		ui.Watch(st.consoleHeight.Get, func(h, _ float64) {
+			if h > limit() {
+				st.consoleHeight.Set(limit())
+				return
+			}
+			st.SaveLayoutSetting(func(set *store.Settings) { set.ConsoleHeight = int(h) })
+		})
+		ui.Watch(size.Get, func(_, _ ui.Size) {
+			if st.consoleHeight.Get() > limit() {
+				st.consoleHeight.Set(limit())
+			}
+		})
 
-	slide := ui.AnimateTo(func() float32 {
-		if st.consoleOpen.Get() {
-			return 0
-		}
-		return 1
-	}, ui.Animation{Spring: ui.SpringOptions{Duration: 340 * time.Millisecond, Bounce: 0.18}})
-	drawer := ui.Column().Style(s.Of(
-		s.Position(s.Absolute), s.Bottom(bottomStripH),
-		s.Left(0), s.Right(0),
-		s.Height(func() float32 { return float32(st.consoleHeight.Get()) }),
-		s.Background(appPalette.bg),
-		s.Radius(radiusSheet, radiusSheet, 0, 0),
-		s.Shadow(s.BoxShadow{Y: -6, Blur: 24, Color: appPalette.cardShade}),
-		ui.LiveOpacity(func() float32 { return 1 - slide.Get() }),
-		ui.LivePose(func() s.Transform {
-			return s.Transform{Y: slide.Get() * (float32(st.consoleHeight.Get()) + 30)}
-		}),
-	))
-	drawer.Children(func() {
-		ui.Show(func() bool { return st.consoleOpen.Get() }, func() {
+		ui.Column().Style(s.Of(
+			s.Width(s.Fill),
+			s.Height(func() float32 { return float32(st.consoleHeight.Get()) }),
+			s.Background(appPalette.bg),
+			s.Shrink(0),
+		)).Children(func() {
 			// Scrub handle: drag to resize.
 			handle := ui.Column().Style(s.Of(
 				s.Width(s.Fill), s.Height(10),
@@ -67,9 +57,25 @@ func consoleDrawer(st *State) {
 					s.Background(appPalette.hairline),
 				))
 			})
-			// Scrollback, following the end as replies land. The drawer
-			// stays mounted through tab switches and the home, so its
-			// bindings survive a moment with no active tab.
+			hairline(false)
+			// Header: title and Clear.
+			ui.Row().Style(s.Of(
+				s.Width(s.Fill), s.Height(28),
+				s.Padding(0, 14, 0, 14), s.Align(s.Center), s.Gap(8),
+			)).Children(func() {
+				ui.Text("Console").Style(s.Of(
+					s.FontSize(fontFine), s.FontWeight(s.Semibold),
+					s.TextColor(appPalette.faint),
+				))
+				ui.Spacer().Style(s.Grow(1))
+				quietButton("Clear", func() {
+					if t := st.A(); t != nil {
+						t.Lines().Set(nil)
+					}
+				})
+			})
+			hairline(false)
+			// Scrollback, following the end as replies land.
 			ui.List(func() []ConsoleLine { return activeConsoleLines(st) },
 				func(ln ConsoleLine) string { return strconv.Itoa(ln.Seq) },
 				func(ln ConsoleLine, _ ui.ListRow) { consoleEntry(ln) },
@@ -99,9 +105,9 @@ func consoleDrawer(st *State) {
 						s.Background(s.Transparent), s.BorderWidth(0), s.Radius(0),
 						s.Font("monospace"), s.FontSize(fontMono),
 					)).
-					// Up/down walk the tab's in-session history; the
-					// first Up keeps the draft typed so far (OnKey is
-					// last — it returns a plain Element).
+					// Up/down walk the tab's history; the first Up
+					// keeps the draft typed so far (OnKey is last — it
+					// returns a plain Element).
 					OnKey(func(k ui.KeyEvent) bool {
 						if k.Mods != 0 {
 							return false
@@ -124,11 +130,7 @@ func consoleDrawer(st *State) {
 						}
 						return false
 					})
-				iconButton(iconX, 12, "Clear console", func() {
-					if t := st.A(); t != nil {
-						t.Lines().Set(nil)
-					}
-				})
+				iconButton(iconX, 12, "Close console", st.ToggleConsole)
 			})
 		})
 	})
