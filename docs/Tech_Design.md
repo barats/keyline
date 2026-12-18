@@ -1,18 +1,21 @@
-# Keyline — Technical Design (0.2)
+# Keyline — Technical Design (0.3)
 
 Status: accepted 2026-12-08, from the design interview recorded in Appendix A; revised
 2026-12-16 to match the built 0.1 (milestones 1–6 merged); revised 2026-12-18 for v0.2
-(redesign and daily-loop depth), from the interview recorded in Appendix B. The delivery
-plan lives in [v0.2_Plan.md](./v0.2_Plan.md).
+(redesign and daily-loop depth), from the interview recorded in Appendix B, and shipped;
+revised 2026-12-18 for v0.3 (Streams, Tools and Data) from the scope recorded in
+Appendix C, and shipped. The delivery plans live in [v0.2_Plan.md](./v0.2_Plan.md) and
+[v0.3_Plan.md](./v0.3_Plan.md).
 
 Companion documents:
 
 - [Product_Design.md](./Product_Design.md) — product vision, scope, and feature list. It owns
   *what* Keyline is; this document owns *how*.
-- [v0.2_Plan.md](./v0.2_Plan.md) — the v0.2 scope, PR breakdown, and verification checklist.
+- [v0.2_Plan.md](./v0.2_Plan.md) and [v0.3_Plan.md](./v0.3_Plan.md) — the v0.2 and v0.3
+  shipped scopes, PR breakdowns, and verification checklists.
 - [adr/0001](./adr/0001-native-ui-with-mygo.md) … [adr/0006](./adr/0006-testing-strategy.md) —
-  the architecture decisions and their trade-offs. The v0.2 UI choices are reversible design
-  decisions and revise this document in place rather than adding a new ADR.
+  the architecture decisions and their trade-offs. The v0.2/v0.3 UI choices are reversible
+  design decisions and revise this document in place rather than adding a new ADR.
 - [MyGo_Research.md](./MyGo_Research.md) — verified facts about the UI framework (fetched
   2026-12-08).
 
@@ -22,7 +25,7 @@ Companion documents:
 | --- | --- | --- |
 | UI | MyGo `ui` package (native, GPU-drawn) | Pinned `v1.0.0-beta.6`; the v0.2 redesign stays on the pin unless a missing primitive blocks it (Appendix B) |
 | Language | Go 1.27.4 | go.mod pins it; CI builds with `go-version-file: go.mod` |
-| Redis | `github.com/redis/go-redis/v9` | Direct + TLS in 0.1 and v0.2; Sentinel/Cluster/SSH stored in the schema, gated post-0.2 |
+| Redis | `github.com/redis/go-redis/v9` | Direct + TLS; v0.3 adds streams, tool/admin reads and optional RedisJSON via the same client; Sentinel/Cluster/SSH stored in the schema, gated post-v0.3 |
 | Secrets | OS secret store via pure-Go routes | Keychain CLI / libsecret D-Bus / Windows Credential Manager (ADR 0002) |
 | Tests | miniredis (unit); Redis 8 + Valkey 8 + auth and TLS servers (integration) | ADR 0006 |
 | Lint | `golangci-lint` + `go vet` | CI gate on every merge |
@@ -57,6 +60,9 @@ github.com/barats/keyline
 │   │   ├── session.go           # Session: one per open profile; action goroutines + contexts
 │   │   ├── scan.go              # Scanner: debounced SCAN, visible-range prefetch, load-more
 │   │   ├── typed.go             # typed load/save per key type; key ops (rename, UNLINK, TTL)
+│   │   ├── stream.go            # v0.3: stream windows, XADD/XDEL/XTRIM, groups, consumers, pending
+│   │   ├── tools.go             # v0.3: INFO replication/memory, slow log, memory scan, pub/sub
+│   │   ├── data.go              # v0.3: JSON capability probe/load/save, export/import, duplicate
 │   │   ├── errors.go            # error classification (auth, TLS, closed, ...)
 │   │   └── tls.go               # TLS config builder
 │   ├── store/                   # persistence
@@ -78,6 +84,9 @@ github.com/barats/keyline
 │       ├── sheet.go             # connection editor sheet (new + edit, URI import)
 │       ├── inspector.go         # inspector chrome and per-type editors
 │       ├── inspector_state.go   # inspector signals and actions (load, save, TTL, rename)
+│       ├── streams.go           # v0.3: stream editor, groups, consumers, pending
+│       ├── tools.go             # v0.3: Tools panel (slow log, pub/sub, memory) and replica chip
+│       ├── data.go              # v0.3: RedisJSON editor, export/import preview, duplicate key
 │       ├── console.go           # docked console drawer: resize handle, scrollback, multiline input
 │       ├── console_backend.go   # tokenizer, run loop, reply formatting, dangerous gate, history
 │       ├── settings.go          # settings window
@@ -154,6 +163,8 @@ the large-value guard and the visible-range prefetcher.
 
 v0.2 writes `"version": 2`. Version 1 files (no version field) load with defaults for the
 new fields; the old file is copied to `settings.json.v1.bak` before the first rewrite.
+v0.3 adds no settings fields and keeps the schema at version 2: tools limits and caps are
+constants in `redisdb`/`ui`, not settings.
 
 | Setting | Default | Notes |
 | --- | --- | --- |
@@ -274,16 +285,85 @@ when asked). Only the string editor stages behind an explicit Save button.
 | List | `LRANGE` 0–499 | load more | inline edit by index (`LSET`), push/pop (`LPUSH`, `RPUSH`, `LPOP`, `RPOP`), remove (`LREM`) |
 | Set | `SSCAN` page 500 | load more | inline add / remove members (`SADD`, `SREM`) |
 | Sorted set | `ZSCAN` page 500 | load more | inline add member, edit score (`ZADD`), remove (`ZREM`); rows sorted by score |
-| Stream | — | — | deferred post-0.2; inspector shows `XLEN` and a placeholder |
+| Stream | `XREVRANGE` window 100 (v0.3) | Load older from oldest ID | add entry (`XADD`, auto `*` or explicit ID, field/value rows); delete entry (`XDEL`, confirmed); trim (`XTRIM MAXLEN` / `MINID`, confirmed); meta line shows `XLEN`; consumer groups below (see below) |
+| JSON (`ReJSON-RL` / `json`, v0.3) | `JSON.GET` root when module probed present | size guard via memory/bytes | tree/pretty view; explicit Save validates JSON then `JSON.SET key $ …`; Rename/TTL/Delete unchanged |
 
 Key operations in the browser and inspector: create key via the type-aware panel — name,
 type, optional TTL and a type-specific starting entry (string value; hash field + value;
-list item; set member; zset member + score). Confirming with a starting entry creates the
-key atomically (`SET`/`HSET`/`RPUSH`/`SADD`/`ZADD` + optional `EXPIRE`, collision-checked)
-and opens the inspector; confirming with an empty entry keeps the pending-key flow
-(collision-checked against the server, first edit creates it). Rename (`RENAME` with an
-`EXISTS` collision check on the target name), delete (`UNLINK`, confirmed), set or clear TTL
-(`EXPIRE` / `PERSIST`) unchanged.
+list item; set member; zset member + score; from v0.3 stream field + value, and JSON value
+when RedisJSON is present). Confirming with a starting entry creates the key atomically
+(`SET`/`HSET`/`RPUSH`/`SADD`/`ZADD`/`XADD`/`JSON.SET` + optional `EXPIRE`,
+collision-checked) and opens the inspector; confirming with an empty entry keeps the
+pending-key flow (collision-checked against the server, first edit creates it). Rename
+(`RENAME` with an `EXISTS` collision check on the target name), delete (`UNLINK`,
+confirmed), set or clear TTL (`EXPIRE` / `PERSIST`) unchanged. From v0.3 the inspector also
+offers Duplicate (`COPY`, target-name prompt, collision-checked; §16).
+
+### Streams (v0.3)
+
+The stream editor replaces the v0.2 placeholder in `streamEditor`:
+
+- **Entries.** The first window is 100 entries newest-first (`XREVRANGE key + - COUNT 100`);
+  Load older continues below the oldest loaded ID (100 per page) until no entries remain.
+  Each entry row shows the stream ID, its timestamp derived from the ID's milliseconds,
+  and its field/value pairs in a compact two-column list. The meta line's `XLEN` count is
+  unchanged, and the large-value guard uses the same element threshold on `XLEN` and the
+  memory threshold on `MEMORY USAGE`.
+- **Add entry.** A composer offers field/value rows and an ID field: empty or `*` asks
+  Redis for an auto ID, anything else is passed verbatim for Redis to validate. `XADD`
+  errors (bad ID, wrong type, deleted key) show inline; success reloads the newest window
+  or merges the returned ID at the top. Fields are required (at least one pair).
+- **Delete and trim.** Deleting an entry uses `XDEL` and confirms per the confirm-on-delete
+  setting. Trim opens a small form choosing `MAXLEN` or `MINID`, the threshold value and
+  an optional approximate (`~`) flag; `XTRIM` runs after a confirmation naming the rule and
+  value (trim destroys entries and cannot be undone).
+- **Consumer groups.** A collapsible section under the entries lists `XINFO GROUPS`
+  (name, consumers, pending, last-delivered ID, and `entries-read`/`lag` when reported).
+  Selecting a group shows `XINFO CONSUMERS` (name, pending, idle, inactive when reported)
+  and a pending summary plus pages of 100 entries from `XPENDING` with ID, consumer,
+  delivery count and idle time. Group actions: Create group (name, start at `0`/`$`/explicit
+  ID, `XGROUP CREATE`), Delete group (`XGROUP DESTROY`, confirmed), ACK a single or
+  selected pending entry (`XACK`), and reset last-delivered ID (`XGROUP SETID`, confirmed).
+  Missing stream/group errors and unsupported `XINFO` fields degrade inline; no group list
+  load is automatic beyond opening the stream.
+- Group create, pending loads, ack/setid/delete and entry operations run as cancelable
+  session actions; the stream window and group detail are signals reset on key switch like
+  the other editors. Creating a stream key with a starting entry uses `XADD key * field
+  value`; an empty starting entry opens the pending inspector and the first Add entry
+  creates the key.
+
+### RedisJSON and data workflows (v0.3)
+
+- **Capability probe.** `Session` probes `COMMAND INFO JSON.GET` (falling back to
+  `MODULE LIST` scanning for ReJSON/json) once after connect, caches the bool until the
+  session reconnects, and exposes it to the UI. The browser/type glyph inspects `TYPE` and
+  maps `ReJSON-RL` or `json` to the display type `json` only when the probe is true; when
+  the module is absent JSON keys are not offered or clickable as editable values beyond
+  the existing meta header.
+- **Inspector.** JSON keys load `JSON.GET key` at the root (size guard on bytes/memory),
+  render through the existing JSON pretty/tree view, and edit behind an explicit Save:
+  validate with `encoding/json` first, then `JSON.SET key $ <value>`; TTL is untouched and
+  errors stay inline. The create-key panel adds `json` with a default `{}` starting value
+  only when the probe is true.
+- **Export.** Selecting one or more keys exposes Export… (bulk bar, inspector, File menu and
+  palette). The action runs off the main thread, collects full values with paged scans
+  (HSCAN/SSCAN/ZSCAN loops, LRANGE pages, XRANGE pages, JSON.GET), applies the large-value
+  guard before reading over-threshold keys, builds the v1 document (§16), refuses files
+  above 64 MiB, and writes atomically at `0600` through the native Save dialog. Unsupported
+  module types are skipped and named in the result summary; the UI warns the file contains
+  key values and neither the file nor its values enter the log.
+- **Import.** File menu/palette Import keys… opens the native Open dialog, parses and
+  validates off-thread, and shows a preview sheet with key names, types, TTLs and existing
+  collisions. Existing keys are skipped by default; overwriting requires toggling the
+  option and confirming a dialog that names the overwrite count. On confirm, supported
+  keys are created/replaced with type-appropriate commands and relative TTLs with
+  `PEXPIRE`; invalid files write nothing; unsupported types/modules and per-key failures
+  are reported, followed by an imported/skipped/failed summary.
+- **Duplicate.** Duplicate (inspector header action and palette) prompts for a target name
+  prefilled `<key>-copy`, checks `EXISTS`, then runs `COPY key target` so type, encoding,
+  value and TTL survive for every type including streams and JSON; success refreshes the
+  scan window and opens the copy. Pre-6.2 servers without `COPY` get a clear error; bulk
+  duplicate is out of v0.3.
 
 ## 7. Console
 
@@ -315,12 +395,15 @@ and opens the inspector; confirming with an empty entry keeps the pending-key fl
 | Main area | One tab per open connection (the workspace remounts per active tab); the connections home shows when no tab is open |
 | Connection editor | Sheet over main: Server / Authentication / Security sections, Name, Host + Port fields, Database, Import from URI, TLS switch; pinned footer with Test Connection and its status, Cancel, Save (Delete Connection when editing) |
 | Browser | Toolbar: filter field, List \| Folders segmented control, New key, refresh, and the contextual bulk bar while multi-selected. List: virtualized `ui.List` table with clickable Type/Key/TTL/Size headers and a local-sort hint; Folders: prefix group rows with counts, breadcrumb and scope chip; type-ahead via `RowLabel` |
-| Inspector | Full-height resizable pane: header chrome, meta line, actions, per-type editor; hash/zset as sortable `ui.Table`; string in `ui/editor` with Raw/JSON/Hex and JSON tree toggle |
+| Inspector | Full-height resizable pane: header chrome, meta line, actions, per-type editor; hash/zset as sortable `ui.Table`; string in `ui/editor` with Raw/JSON/Hex and JSON tree toggle; v0.3 stream entry table + group/consumer/pending sections, JSON tree/pretty editor, Duplicate action |
+| Tools (v0.3) | In-window overlay sheet over the workspace with Slow log / Pub/Sub / Memory tabs; scoped to the active tab's session and database; opened from a Tools button in the context header, View menu and palette; Esc closes; tab/DB/profile changes close it |
+| Context header (v0.3) | Existing keys/memory chips plus a read-replica chip (`primary · N replicas` or `replica · host:port`, danger when link down), refreshed on connect/refresh only |
+| Data dialogs (v0.3) | Import preview sheet (file summary, collisions, skip/overwrite option, confirm); duplicate-name prompt; export/import use native `mygo.Dialog.Save`/`Open` with a result summary toast/report |
 | Console | Docked bottom drawer spanning the workspace: resize handle, header with Clear, scrollback, multiline input; height remembered |
 | Command palette | Modal overlay over main (⌘P): search field, grouped results for Actions, Connections, Databases, Keys (loaded window); arrow keys move, Enter runs, Esc closes |
 | Create-key panel | Modal panel with name, type, optional TTL and type-specific starting entry; collision check; confirm creates and opens the inspector, or opens a pending key when empty |
-| Menus | `App.SetMenu` template: app menu (About Keyline), File (New Connection ⌘N, Settings… ⌘,), Edit (platform roles), View (Command Palette ⌘P, Toggle Console ⌘J, Refresh ⌘R), Help (Open Log) |
-| Confirms | Branded in-window dialogs with the key mark; Enter stays off the destructive action; Esc cancels; bulk delete names the count; bulk TTL uses a small input dialog |
+| Menus | `App.SetMenu` template: app menu (About Keyline), File (New Connection ⌘N, Import Keys…, Export Selected Keys…, Settings… ⌘,), Edit (platform roles), View (Command Palette ⌘P, Toggle Console ⌘J, Refresh ⌘R, Tools → Slow Log / Pub/Sub / Memory), Help (Open Log) |
+| Confirms | Branded in-window dialogs with the key mark; Enter stays off the destructive action; Esc cancels; bulk delete names the count; bulk TTL uses a small input dialog; v0.3 stream delete/trim, group delete/setid, slow-log reset and import overwrite confirmations follow the same pattern |
 | Theme | follows the OS; the Settings window pins light or dark, or returns to system |
 | About | branded About window (native alerts carry no icon) |
 | Icons | Lucide SVG set + Keyline's key mark, embedded from `internal/ui/icons/` |
@@ -329,7 +412,13 @@ Empty and error states: no profiles → the connections home with a "New connect
 action; empty keyspace → "Nothing in DB n" and a hint; scan in flight → visible indicator;
 auth failure → the sidebar row's dot turns danger and shows the last error inline; empty
 folder or filter scope → a scoped empty state with a clear-scope action; migration failure →
-visible error naming the file and backup, never a silent overwrite.
+visible error naming the file and backup, never a silent overwrite. v0.3 adds: empty
+stream → empty entries with an Add entry action; deleted stream/group by another client →
+inline notice and close/refresh; no slow-log entries; CONFIG/MEMORY USAGE/XINFO fields
+unavailable → inline explanation or hidden field; subscriber connection failure → inline
+error with Stop/Retry start; RedisJSON absent → JSON type/actions hidden; malformed or
+oversized import file → error before any write; unsupported import type or duplicate target
+collision → per-key error in the preview/summary.
 
 ## 9. Keyboard map
 
@@ -352,7 +441,7 @@ elsewhere; `ui.ShortcutText` renders the right glyphs per platform.
 | Cmd/Ctrl+click | Toggle a key row in the multi-selection (v0.2) |
 | Shift+click | Select a range of key rows (v0.2) |
 | Cmd/Ctrl+A | Select all loaded key rows in the browser (v0.2) |
-| Esc | Cascade: confirm → palette → editor sheet → create-key panel → console gate → clear multi-selection → console → inspector |
+| Esc | Cascade: confirm → palette → editor sheet → create-key panel → import preview → duplicate prompt → console gate → bulk TTL dialog → tools panel → clear multi-selection → console → inspector |
 | ⌘⌫ | Delete key (confirmed) |
 | ⌘J | Toggle console |
 | ⌘, | Settings |
@@ -398,6 +487,15 @@ later milestone.
   values preserved, defaults filled, newer versions refused), v1 profiles loaded unchanged
   with newer versions refused, and console-history round-trip, trimming and corruption
   fallback.
+- **v0.3 tests**: unit tests for stream/group parsing helpers, replication/slowlog/memory
+  INFO parsing, export document encode/validate/decode, import collision planning and TTL
+  normalization, JSON capability gating and duplicate-name validation; integration tests
+  on Redis 8 + Valkey 8 for stream entry/group commands, slow log, pub/sub across a
+  dedicated subscriber, `MEMORY USAGE` scan and `COPY`, plus RedisJSON get/set/create on
+  Redis 8 where JSON is present (skipped when absent). View-level tests cover the stream
+  inspector and groups, create-key stream, Tools tabs (slow log, memory scan/cancel,
+  replica chip), pub/sub buffer/clear/cleanup, JSON pill/tree/save gate, export actions,
+  import preview with skip/overwrite confirm and summary, and the duplicate prompt.
 - **CI** (GitHub Actions, `ci.yml`): `golangci-lint` + `go vet` + unit tests on a
   macOS/Linux/Windows matrix; integration job on Linux with Redis, Valkey, auth and TLS
   containers; smoke builds of every release target.
@@ -406,6 +504,11 @@ later milestone.
   tree/pretty) → create key with a starting entry → console history/multiline/gate → ⌘P
   palette → light/dark themes, plus the empty/error states in §8 and a 0.1-data migration
   run, on this Mac through the automation socket where it helps.
+- **Manual v0.3 pass**: connect → stream inspect → add/delete/trim entry → create/ack/
+  setid/delete group → Tools slow log/reset → pub/sub subscribe/publish/clear → memory scan
+  top keys → primary/replica chip → RedisJSON inspect/tree/edit/create → duplicate key →
+  export selection → import with skip and overwrite → light/dark themes, plus the v0.3
+  empty/error states in §8 and a 0.1/0.2 data regression run.
 
 ## 13. Milestones
 
@@ -452,15 +555,35 @@ branches.
     full verification pass. *Done when:* the §12 manual pass and CI are green and `main` is
     release-ready at 0.2.0.
 
-Sentinel, Cluster, SSH tunnels, the stream editor, and the rest of the post-0.2 list start
-after v0.2 ships.
+12. **v0.3 docs and plan** — revise `Product_Design.md` and `Tech_Design.md` for v0.3 and
+    add `v0.3_Plan.md` with the PR breakdown and verification checklist. *Done when:* docs
+    describe the owner's Streams/Tools/Data scope and agree with each other. (Merged first.)
+13. **v0.3 streams** — stream windows, add/delete/trim, group/consumer/pending inspection,
+    group create/delete/ack/setid, stream inspector, create-key stream, tests. *Done when:*
+    the stream flows in §6 work on Redis 8 and Valkey 8 and view tests cover each action
+    and empty/error state.
+14. **v0.3 tools** — Tools overlay with Slow log, Memory and the read-replica chip; menu
+    and palette entries; on-demand scans; tests. *Done when:* §8/§16 tools flows work with
+    no idle polling and denied/unsupported commands degrade inline.
+15. **v0.3 pub/sub** — dedicated subscriber connection, channel/pattern subscribe and
+    unsubscribe, capped live buffer, publish form, cleanup on close/disconnect, tests.
+    *Done when:* subscribe/publish/buffer/cleanup are covered and the subscriber never
+    blocks the main client.
+16. **v0.3 data** — RedisJSON probe/inspector/edit/create, JSON export/import v1 with
+    preview and collision policy, duplicate key via `COPY`, tests. *Done when:* the §16
+    format and flows work, are validated in unit tests and covered by view tests.
+17. **v0.3 release prep** — README features/keymap/screenshot, version `0.3.0` in
+    `mygo.json`, sidebar and About, startup/idle re-measurement, full verification pass.
+    *Done when:* the §12 manual pass and CI are green and `main` is release-ready at 0.3.0.
+
+Sentinel, Cluster, SSH tunnels and the rest of the post-v0.3 list start after v0.3 ships.
 
 ## 14. Packaging and identity
 
 - `mygo.json` owns the identity: name **Keyline**, identifier `cn.barats.keyline`, version
-  `0.2.0` (from the v0.2 release prep milestone), output in `build/`, Linux command `keyline`
-  with native-UI packaging (no webview), macOS 12.0 floor, Windows display name. The binary
-  is `keyline`.
+  `0.3.0`, output in `build/`,
+  Linux command `keyline` with native-UI packaging (no webview), macOS 12.0 floor, Windows
+  display name. The binary is `keyline`.
 - `go tool mygo build` produces the platform artifacts; the MyGo CLI rides in go.mod as a Go
   tool, so no separate install is needed. `release.yml` fires on `v*` tags, checks the tag
   against `mygo.json`'s version, and uploads the macOS universal dmg, the Linux amd64/arm64
@@ -470,8 +593,8 @@ after v0.2 ships.
   notarization, and MyGo's delta auto-updater arrive with a certificate.
 - Repo `barats/keyline` is **private** for now; the owner flips it public (MIT, README-led)
   when ready.
-- Versioning: semver; `v0.1.0` shipped, `v0.2.0` is the redesign release. v0.2 stops at
-  release-ready `main`; tagging and publishing stay with the owner.
+- Versioning: semver; `v0.1.0`, `v0.2.0` and `v0.3.0` shipped (the Streams/Tools/Data
+  release in [v0.3_Plan.md](./v0.3_Plan.md)). Tagging and publishing stay with the owner.
 
 ## 15. Risks and watch items
 
@@ -480,8 +603,8 @@ after v0.2 ships.
 - **Linux rendering** — needs GTK 4.14+ and Vulkan; CPU fallback covers odd setups; the CI
   matrix and the milestone-6 Linux measurement catch breakage early.
 - **Vendor benchmarks** — settled: the README carries Keyline's own measured startup and
-  idle numbers (164 ms macOS / 36 ms Linux median startup; 105–119 MB / 61 MB idle RSS,
-  taken 2026-12-15).
+  idle numbers (159 ms macOS median startup and 114 MB idle RSS measured for 0.3 on
+  2026-12-18; 36 ms / 61 MB Linux from the 0.1 measurement).
 - **Sort over huge loaded windows** — `ui.Table` sorting applies within the loaded-window cap
   only; the cursor order stays authoritative for pagination.
 - **Secret-store quirks** — Linux without libsecret degrades to the 0600 file fallback with a
@@ -497,7 +620,86 @@ after v0.2 ships.
   commands; keep it at 0600, out of logs, and trimmed to the configured cap.
 - **Footprint regression** — the redesign must re-measure startup and idle RSS on this Mac
   before v0.2 is called release-ready; the README numbers are updated from the new
-  measurement.
+  measurement. The same measurement gates v0.3.
+- **v0.3 server capabilities** — `XINFO` fields (`entries-read`, `lag`), `XTRIM` approximate
+  forms, `COPY`, `MEMORY USAGE`, `CONFIG GET` permissions and RedisJSON type/command names
+  differ across Redis/Valkey builds and modules. Probe and parse defensively, show what is
+  available, and keep RedisJSON tests conditional on the module.
+- **v0.3 pub/sub lifecycle** — the subscriber is a dedicated client tied to the panel and
+  session context; close/unsubscribe on panel close, tab/DB switch, disconnect and quit,
+  cap the in-memory buffer at 500, and coalesce UI delivery so a busy channel cannot stall
+  frames.
+- **v0.3 diagnostic load and sensitivity** — memory scans are explicit, off-thread, capped
+  at 100k keys and cancelable; slow-log entries and pub/sub payloads stay in memory, are
+  warned about in the panel and never enter logs or exports.
+- **v0.3 export/import safety** — exports contain full values: atomic `0600` files, 64 MiB
+  cap, sensitive-data warning, no logging; imports validate fully before writing, skip
+  existing keys by default, confirm overwrites by count, restore TTLs relatively and
+  report per-key outcomes.
+- **v0.3 MyGo primitives** — tabbed Tools overlay, native Open/Save dialogs, stream entry
+  and group tables and the reused JSON editor depend on the pinned beta; verify against
+  `MyGo_Research.md` and prefer existing primitives over upgrading the pin unless blocked.
+
+## 16. v0.3 streams, tools and data contracts
+
+**Streams (`redisdb/stream.go`).** `StreamEntry{ID, Fields []HashEntry}` windows load newest
+first (100), returning `HasMore` and the oldest ID as the load-older cursor. Actions:
+`AddStreamEntry(key, id, fields)` (empty/`*` = auto), `DeleteStreamEntry`, `TrimStream`
+(MAXLEN/MINID + approximate), `StreamGroups` (parses `XINFO GROUPS`, tolerating absent
+fields), `StreamConsumers` (`XINFO CONSUMERS`), `StreamPending` (summary + 100-entry page),
+`CreateStreamGroup(key, group, startID)`, `DeleteStreamGroup`, `AckStreamPending(key,
+group, ids...)` and `SetStreamGroupID`. All derive from the session context and return
+`DescribeError` text. The UI (`ui/streams.go`) owns stream/group/pending signals and clears
+them on key switch/close; the editor lives in the inspector below the meta line.
+
+**Tools (`redisdb/tools.go`, `ui/tools.go`).** `ReplicationInfo{Role, Replicas, Primary,
+LinkUp}` parsed from `INFO replication`; fetched on connect and refresh, cached per
+session, exposed to the header chip. `SlowLog(limit)` returns parsed entries plus `LEN`;
+`SlowLogReset` clears after confirm; optional threshold read degrades to absent.
+`MemoryInfo` parses `INFO memory`; `ScanMemory(ctx, db, cap, progress)` scans the current DB,
+pipelines `MEMORY USAGE` and type size commands in chunks of 100, caps at 100,000 keys,
+reports progress and supports cancel, returning top keys by memory and collections by
+element count. `Subscribe(ctx, channels, patterns, onMessage)` builds a dedicated
+`redis.NewClient` from the same `Options`/password, subscribes (`SUBSCRIBE`/`PSUBSCRIBE`),
+delivers messages through a buffered channel/callback that the UI coalesces and caps at
+500, and closes/unsubscribes when its context is canceled. `Publish` uses the main client.
+No tool invokes a timer, ticker or poll at idle; every refresh is user/connect driven.
+
+**Data (`redisdb/data.go`, `ui/data.go`).** `HasJSON(ctx)` probes `COMMAND INFO JSON.GET`,
+falling back to `MODULE LIST` names `ReJSON`/`json`, cached on the session until reconnect.
+`LoadJSON(ctx, key)` → `JSON.GET key`; `SaveJSON(ctx, key, value)` validates JSON then
+`JSON.SET key $ value`. `DuplicateKey(ctx, from, to)` checks `EXISTS` then `COPY from to`.
+Export/import uses the `keyline-export` v1 document:
+
+```json
+{
+  "format": "keyline-export",
+  "version": 1,
+  "keys": [
+    { "key": "greeting", "type": "string", "ttl_ms": -1, "value": "hello" },
+    { "key": "user:42", "type": "hash", "ttl_ms": 60000,
+      "value": [{ "field": "name", "value": "Ada" }] },
+    { "key": "queue", "type": "list", "value": ["a", "b"] },
+    { "key": "tags", "type": "set", "value": ["a", "b"] },
+    { "key": "scores", "type": "zset",
+      "value": [{ "member": "a", "score": 1.5 }] },
+    { "key": "events", "type": "stream",
+      "value": [{ "id": "1-0", "fields": [{ "field": "kind", "value": "x" }] }] },
+    { "key": "doc", "type": "json", "value": { "a": 1 } }
+  ]
+}
+```
+
+`ttl_ms` is remaining milliseconds (`-1` or omitted = no expiry); export captures remaining
+TTL at read time, import applies it relatively with `PEXPIRE`. Deterministic export: keys
+sorted by name, hash fields sorted by field, set members sorted, zset sorted by
+score/member, list order and stream ID order preserved. No connection data, secrets or
+consumer groups are included. Validation rejects a wrong/unknown format or version, empty
+or duplicate key names, malformed value shapes and payloads over 64 MiB before any write.
+Import skips existing keys by default; overwrite is explicit + count-confirmed, checks
+existence per key and writes supported types with type-appropriate commands (`SET`, `HSET`,
+`RPUSH`, `SADD`, `ZADD`, `XADD` with explicit IDs, `JSON.SET` when the module is present),
+then applies TTL. Results report imported/skipped/failed per key with reasons.
 
 ## Appendix A — Settled decisions (interview of 2026-12-08)
 
@@ -599,3 +801,30 @@ screenshot; implement in small feature branches merged to `main` with CI green.
 migrates cleanly, manual pass through connect → browse → filter/folders → sort →
 multi-select bulk actions → inspect/edit every type → create key → console history/multiline
 → palette → light/dark themes via the automation harness, README/version at 0.2.0.
+
+## Appendix C — Settled decisions (scope brief of 2026-12-18, v0.3)
+
+**Target and scope**: v0.3.0 is a bounded feature pass on top of the v0.2 shell in three
+pillars — **Streams** (inspector/editor and consumer groups), **Tools** (pub/sub panel,
+slow log viewer, memory/big-key analysis, read-replica indicator), and **Data** (RedisJSON
+module awareness, JSON import/export of selected keys, duplicate key). Connection modes
+(Sentinel, Cluster, SSH) and the rest of the post-0.2 list stay out of v0.3.
+
+**UI placement**: no new OS windows; Tools is an in-window overlay sheet over the active
+workspace scoped to the connection/database, with the replica chip in the context header.
+Streams live in the inspector; data actions live in the bulk bar, inspector, File menu and
+palette. Esc closes the top layer including the Tools panel and data dialogs.
+
+**Safety and limits**: explicit on-demand diagnostic actions (no idle polling); slow-log
+entries, pub/sub messages and exports never enter logs; pub/sub buffer 500; slow-log
+fetch up to 1,000 (default 128); memory scan cap 100,000 keys, top 100 results; stream
+window 100; export/import file cap 64 MiB; import skips existing keys by default and
+confirms overwrites by count; destructive stream/group/slow-log actions confirm.
+
+**Data and compatibility**: `settings.json` stays version 2 and `profiles.json` version 1
+— no migration in v0.3. RedisJSON is probed per connection and hidden when absent; import
+validates fully before writing; duplicate uses `COPY` (pre-6.2 gets an explicit error).
+
+**Process**: revise the design docs in place and add `v0.3_Plan.md`; implement in small
+feature branches merged to `main` with CI green; release prep updates README, version
+0.3.0, measurements and packaging. Tagging and publishing stay with the owner.
