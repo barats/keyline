@@ -144,14 +144,16 @@ the Linux column is the 2026-12-15 0.1 measurement and was not re-run for 0.2.
 | Startup to first frame | **174 ms** median (163–181 ms, 5 launches) | 36 ms median (0.1) |
 | Idle memory, RSS | **125 MB** at rest (after 66 s) | 61 MB after 60 s (0.1) |
 | Idle CPU | 0.0% | 4 ticks / 60 s (≈0.0%) |
-| Binary | 27 MB `go build` binary (packaging artifacts not re-built) | 17–19 MB binary, 7.4 MB deb (0.1) |
+| Artifacts (v0.2) | `Keyline.app` 37.5 MB, dmg 11.0 MB | 17.4–18.9 MB binary, 6.8–7.5 MB deb/rpm |
 
 How the numbers were taken: startup is the app's own
 `startup: first frame after N ms` log line, from process start to the first
 native frame (the first launch in the 0.2 run took 302 ms; the five-launch
 median above is the steady-state figure); idle is `ps` RSS on the existing
-profile with no connection open. The 0.2 Linux column and packaging artifacts
-were not re-measured in this pass.
+profile with no connection open. The 0.2 Linux startup/idle column was not
+re-measured in this pass; the v0.2 packaging artifacts were built on macOS
+(universal dmg, Linux amd64/arm64 deb/rpm/tarballs, Windows amd64/arm64
+installers) and the macOS app bundle was launch-checked.
 
 ## Why another Redis client
 
