@@ -82,6 +82,8 @@ func NewProfile(name string) Profile {
 
 // LoadDocument reads profiles.json. A missing file yields an empty
 // version-1 document; a malformed one is an error the caller surfaces.
+// The schema stays version 1 in v0.2, so a valid file is never rewritten
+// on load; a newer version is refused instead of overwritten.
 func LoadDocument(path string) (*Document, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -93,6 +95,13 @@ func LoadDocument(path string) (*Document, error) {
 	var doc Document
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return nil, fmt.Errorf("store: parse %s: %w", path, err)
+	}
+	if doc.Version > documentVersion {
+		return nil, fmt.Errorf("%w: %s has version %d, this build supports up to %d",
+			ErrNewerVersion, path, doc.Version, documentVersion)
+	}
+	if doc.Version == 0 {
+		doc.Version = documentVersion
 	}
 	if doc.Profiles == nil {
 		doc.Profiles = []Profile{}
@@ -115,18 +124,8 @@ func SaveDocument(path string, doc *Document) error {
 		return fmt.Errorf("store: encode profiles: %w", err)
 	}
 	data = append(data, '\n')
-
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("store: create %s: %w", dir, err)
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return fmt.Errorf("store: write %s: %w", tmp, err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("store: replace %s: %w", path, err)
+	if err := writeFileAtomic(path, data, 0o600); err != nil {
+		return fmt.Errorf("store: %w", err)
 	}
 	return nil
 }

@@ -5,14 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 )
 
-// Settings mirrors settings.json (Tech_Design §3). The 0.1 editor only
-// reads them; the settings screen arrives at the shell milestone, but the
-// plaintext-secrets toggle is live from milestone 1 because it guards the
-// secret fallback.
+// settingsVersion is the schema version written to settings.json.
+const settingsVersion = 2
+
+// Settings mirrors settings.json (Tech_Design §3). Version 2 adds the
+// remembered layout fields; version 1 files migrate on load.
 type Settings struct {
+	Version                int    `json:"version"`                  // schema version (2 from v0.2)
 	Theme                  string `json:"theme"`                    // light | dark | system
 	ScanCount              int    `json:"scan_count"`               // SCAN COUNT
 	LargeValueBytes        int64  `json:"large_value_bytes"`        // size guard, bytes
@@ -21,13 +22,16 @@ type Settings struct {
 	ConsoleGateConfirm     bool   `json:"console_gate_confirm"`     // typed confirm on dangerous commands
 	ConsoleBlockDangerous  bool   `json:"console_block_dangerous"`  // block them outright
 	ConfirmDelete          bool   `json:"confirm_delete"`           // key deletes confirm
-	ConsoleHistory         int    `json:"console_history"`          // in-session entries
+	ConsoleHistory         int    `json:"console_history"`          // persisted entries per profile
 	ForbidPlaintextSecrets bool   `json:"forbid_plaintext_secrets"` // refuses the file fallback
+	ConsoleHeight          int    `json:"console_height"`           // docked console height, px
+	InspectorWidth         int    `json:"inspector_width"`          // inspector pane width, px
 }
 
 // DefaultSettings returns the defaults from Tech_Design §3.
 func DefaultSettings() Settings {
 	return Settings{
+		Version:                settingsVersion,
 		Theme:                  "system",
 		ScanCount:              300,
 		LargeValueBytes:        1 << 20,
@@ -38,6 +42,8 @@ func DefaultSettings() Settings {
 		ConfirmDelete:          true,
 		ConsoleHistory:         500,
 		ForbidPlaintextSecrets: false,
+		ConsoleHeight:          220,
+		InspectorWidth:         380,
 	}
 }
 
@@ -47,7 +53,9 @@ func DefaultSettingsPath() (string, error) {
 }
 
 // LoadSettings reads settings.json, falling back to the defaults for a
-// missing file and for individual fields left at zero values.
+// missing file and for individual fields left at zero values. A version 1
+// file is backed up to settings.json.v1.bak, migrated to version 2 and
+// rewritten; a newer version is refused.
 func LoadSettings(path string) (Settings, error) {
 	s := DefaultSettings()
 	data, err := os.ReadFile(path)
@@ -58,6 +66,7 @@ func LoadSettings(path string) (Settings, error) {
 		return s, fmt.Errorf("store: read settings: %w", err)
 	}
 	var loaded struct {
+		Version                int    `json:"version"`
 		Theme                  string `json:"theme"`
 		ScanCount              int    `json:"scan_count"`
 		LargeValueBytes        int64  `json:"large_value_bytes"`
@@ -68,9 +77,15 @@ func LoadSettings(path string) (Settings, error) {
 		ConfirmDelete          *bool  `json:"confirm_delete"`
 		ConsoleHistory         int    `json:"console_history"`
 		ForbidPlaintextSecrets *bool  `json:"forbid_plaintext_secrets"`
+		ConsoleHeight          int    `json:"console_height"`
+		InspectorWidth         int    `json:"inspector_width"`
 	}
 	if err := json.Unmarshal(data, &loaded); err != nil {
 		return s, fmt.Errorf("store: parse %s: %w", path, err)
+	}
+	if loaded.Version > settingsVersion {
+		return s, fmt.Errorf("%w: %s has version %d, this build supports up to %d",
+			ErrNewerVersion, path, loaded.Version, settingsVersion)
 	}
 	if loaded.Theme != "" {
 		s.Theme = loaded.Theme
@@ -102,28 +117,39 @@ func LoadSettings(path string) (Settings, error) {
 	if loaded.ForbidPlaintextSecrets != nil {
 		s.ForbidPlaintextSecrets = *loaded.ForbidPlaintextSecrets
 	}
+	if loaded.ConsoleHeight > 0 {
+		s.ConsoleHeight = loaded.ConsoleHeight
+	}
+	if loaded.InspectorWidth > 0 {
+		s.InspectorWidth = loaded.InspectorWidth
+	}
+
+	// Version 0 is a 0.1 file (written before versioning); both 0 and 1
+	// are version 1 for backup naming.
+	if loaded.Version < settingsVersion {
+		old := max(loaded.Version, 1)
+		if _, err := backupFile(path, old); err != nil {
+			return s, fmt.Errorf("store: backup %s: %w", path, err)
+		}
+		if err := SaveSettings(path, s); err != nil {
+			return s, fmt.Errorf("store: migrate %s: %w", path, err)
+		}
+	}
 	return s, nil
 }
 
 // SaveSettings writes settings.json at 0600, atomically.
 func SaveSettings(path string, s Settings) error {
+	if s.Version == 0 {
+		s.Version = settingsVersion
+	}
 	data, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return fmt.Errorf("store: encode settings: %w", err)
 	}
 	data = append(data, '\n')
-
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("store: create %s: %w", dir, err)
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return fmt.Errorf("store: write %s: %w", tmp, err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("store: replace %s: %w", path, err)
+	if err := writeFileAtomic(path, data, 0o600); err != nil {
+		return fmt.Errorf("store: %w", err)
 	}
 	return nil
 }
