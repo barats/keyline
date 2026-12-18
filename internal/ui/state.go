@@ -81,6 +81,9 @@ type State struct {
 	createA      *ui.Signal[string]
 	createB      *ui.Signal[string]
 	createTTL    *ui.Signal[string]
+	paletteOpen  *ui.Signal[bool]
+	paletteQuery *ui.Signal[string]
+	paletteIndex *ui.Signal[int]
 
 	// ctx is the window context, captured by the root view for Post.
 	ctx *ui.Context
@@ -301,6 +304,9 @@ func NewState(cfg Config) (*State, error) {
 	st.bulkTTLErr = ui.NewSignal("")
 	st.stringJSON = ui.NewSignal("pretty")
 	st.stringTree = ui.NewSignalFunc(map[string]bool{}, mapEqualBool)
+	st.paletteOpen = ui.NewSignal(false)
+	st.paletteQuery = ui.NewSignal("")
+	st.paletteIndex = ui.NewSignal(0)
 	st.initInspectorSignals()
 	if cfg.ConsoleHistoryPath != "" {
 		h, err := store.LoadConsoleHistory(cfg.ConsoleHistoryPath)
@@ -988,7 +994,7 @@ func (s *State) draftAsProfile() (p store.Profile, msg string, ok bool) {
 	}
 	mode := s.draftMode.Get()
 	if mode != store.ModeDirect {
-		return p, "Only direct connections are supported in 0.1 — Sentinel and Cluster arrive in 0.2", false
+		return p, "Only direct connections are supported in v0.2 — Sentinel and Cluster arrive in a later release", false
 	}
 	db, err := parseDB(s.draftDB.Get())
 	if err != nil {

@@ -57,6 +57,9 @@ func buildMenu(st *ui.State, log *Log) *mygo.Menu {
 		{
 			Label: "View",
 			Submenu: []*mygo.MenuItem{
+				{Label: "Command Palette", ID: "command-palette", Accelerator: "CmdOrCtrl+P",
+					Click: func(*mygo.MenuItem, *mygo.Window) { st.OpenPalette() }},
+				mygo.Separator(),
 				{Label: "Toggle Console", ID: "toggle-console", Accelerator: "CmdOrCtrl+J",
 					Click: func(*mygo.MenuItem, *mygo.Window) { st.ToggleConsole() }},
 				{Label: "Refresh", ID: "refresh", Accelerator: "CmdOrCtrl+R",

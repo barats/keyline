@@ -137,7 +137,7 @@ func (a *App) Run() error {
 			TitleBarStyle:        mygo.TitleBarHidden,
 			TitleBarHeight:       46,
 			TrafficLightPosition: &mygo.Point{X: 20, Y: 20},
-			BackgroundColor:      "light-dark(#ffffff, #141416)",
+			BackgroundColor:      "light-dark(#ffffff, #131315)",
 			Content:              mui.View(func() { ui.Root(a.state) }),
 		})
 		a.win.OnReadyToShow(func() {
