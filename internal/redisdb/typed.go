@@ -434,6 +434,161 @@ func (s *Session) PersistKey(ctx context.Context, key string) error {
 	return nil
 }
 
+// CreateKey atomically creates a key with a type-specific starting entry
+// (v0.2 create-key flow). a is the string value, hash field, list item,
+// set member or zset member; b is the hash value or zset score. ttl > 0
+// sets an expiry on the new key. An existing key is refused rather than
+// overwritten.
+func (s *Session) CreateKey(ctx context.Context, key, typ, a, b string, ttl time.Duration) error {
+	client := s.Client()
+	if client == nil {
+		return errors.New("the connection is closed")
+	}
+	exists, err := client.Exists(ctx, key).Result()
+	if err != nil {
+		return errors.New(DescribeError(err, s.addr()))
+	}
+	if exists > 0 {
+		return fmt.Errorf("a key named %q already exists", key)
+	}
+	switch typ {
+	case "string":
+		err = client.Set(ctx, key, a, 0).Err()
+	case "hash":
+		err = client.HSet(ctx, key, a, b).Err()
+	case "list":
+		err = client.RPush(ctx, key, a).Err()
+	case "set":
+		err = client.SAdd(ctx, key, a).Err()
+	case "zset":
+		score, perr := strconv.ParseFloat(b, 64)
+		if perr != nil {
+			return errors.New("the score must be a number, like 3.5 or -2")
+		}
+		err = client.ZAdd(ctx, key, redis.Z{Score: score, Member: a}).Err()
+	default:
+		return fmt.Errorf("cannot create a key of type %s", typ)
+	}
+	if err != nil {
+		return errors.New(DescribeError(err, s.addr()))
+	}
+	if ttl > 0 {
+		if err := client.Expire(ctx, key, ttl).Err(); err != nil {
+			return errors.New(DescribeError(err, s.addr()))
+		}
+	}
+	return nil
+}
+
+// bulkChunk bounds the number of commands in one bulk pipeline.
+const bulkChunk = 200
+
+// DeleteKeys unlinks keys in pipelined chunks and returns how many were
+// removed plus the first error, if any.
+func (s *Session) DeleteKeys(ctx context.Context, keys []string) (int, error) {
+	client := s.Client()
+	if client == nil {
+		return 0, errors.New("the connection is closed")
+	}
+	done := 0
+	var firstErr error
+	for start := 0; start < len(keys); start += bulkChunk {
+		end := min(start+bulkChunk, len(keys))
+		chunk := keys[start:end]
+		pipe := client.Pipeline()
+		cmds := make([]*redis.IntCmd, len(chunk))
+		for i, k := range chunk {
+			cmds[i] = pipe.Unlink(ctx, k)
+		}
+		_, _ = pipe.Exec(ctx)
+		for _, cmd := range cmds {
+			n, err := cmd.Result()
+			if err != nil {
+				if firstErr == nil {
+					firstErr = errors.New(DescribeError(err, s.addr()))
+				}
+				continue
+			}
+			if n > 0 {
+				done++
+			}
+		}
+	}
+	return done, firstErr
+}
+
+// ExpireKeys sets a TTL on keys in pipelined chunks and returns how many
+// keys got the TTL plus the first error (including keys that vanished).
+func (s *Session) ExpireKeys(ctx context.Context, keys []string, ttl time.Duration) (int, error) {
+	client := s.Client()
+	if client == nil {
+		return 0, errors.New("the connection is closed")
+	}
+	done := 0
+	var firstErr error
+	for start := 0; start < len(keys); start += bulkChunk {
+		end := min(start+bulkChunk, len(keys))
+		chunk := keys[start:end]
+		pipe := client.Pipeline()
+		cmds := make([]*redis.BoolCmd, len(chunk))
+		for i, k := range chunk {
+			cmds[i] = pipe.Expire(ctx, k, ttl)
+		}
+		_, _ = pipe.Exec(ctx)
+		for i, cmd := range cmds {
+			ok, err := cmd.Result()
+			if err != nil {
+				if firstErr == nil {
+					firstErr = errors.New(DescribeError(err, s.addr()))
+				}
+				continue
+			}
+			if !ok {
+				if firstErr == nil {
+					firstErr = fmt.Errorf("key %q no longer exists", chunk[i])
+				}
+				continue
+			}
+			done++
+		}
+	}
+	return done, firstErr
+}
+
+// PersistKeys clears the TTL on keys in pipelined chunks and returns how
+// many keys were updated plus the first error.
+func (s *Session) PersistKeys(ctx context.Context, keys []string) (int, error) {
+	client := s.Client()
+	if client == nil {
+		return 0, errors.New("the connection is closed")
+	}
+	done := 0
+	var firstErr error
+	for start := 0; start < len(keys); start += bulkChunk {
+		end := min(start+bulkChunk, len(keys))
+		chunk := keys[start:end]
+		pipe := client.Pipeline()
+		cmds := make([]*redis.BoolCmd, len(chunk))
+		for i, k := range chunk {
+			cmds[i] = pipe.Persist(ctx, k)
+		}
+		_, _ = pipe.Exec(ctx)
+		for _, cmd := range cmds {
+			ok, err := cmd.Result()
+			if err != nil {
+				if firstErr == nil {
+					firstErr = errors.New(DescribeError(err, s.addr()))
+				}
+				continue
+			}
+			if ok {
+				done++
+			}
+		}
+	}
+	return done, firstErr
+}
+
 // pairs splits HSCAN's flat [field, value, …] reply into pairs.
 func pairs(flat []string) [][]string {
 	out := make([][]string, 0, len(flat)/2)

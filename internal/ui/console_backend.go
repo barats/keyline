@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/barats/keyline/internal/redisdb"
+	"github.com/barats/keyline/internal/store"
 )
 
 // parseConsoleLine splits a command line on whitespace, honoring double
@@ -28,7 +29,7 @@ func parseConsoleLine(line string) ([]string, error) {
 		case r == '"':
 			inQuote = !inQuote
 			hasArg = true
-		case r == ' ' && !inQuote:
+		case (r == ' ' || r == '\t' || r == '\r' || r == '\n') && !inQuote:
 			if cur.Len() > 0 || hasArg {
 				args = append(args, cur.String())
 				cur.Reset()
@@ -88,7 +89,7 @@ func (s *State) RunConsole(line string) {
 	if line == "" {
 		return
 	}
-	t.PushHistory(line, s.settings.ConsoleHistory)
+	s.recordConsoleHistory(t.ProfileID, line)
 	args, err := parseConsoleLine(line)
 	if err != nil {
 		s.appendTab(t.ProfileID, line, err.Error(), true)
@@ -121,6 +122,25 @@ func (s *State) RunConsole(line string) {
 		}
 	}
 	s.runConsoleArgs(t.ProfileID, line, args)
+}
+
+// recordConsoleHistory appends a submitted line to the tab's in-session
+// history and persists it per profile (v0.2).
+func (s *State) recordConsoleHistory(id, line string) {
+	capN := s.settings.ConsoleHistory
+	if t := s.Tab(id); t != nil {
+		t.PushHistory(line, capN)
+	}
+	if s.consoleHist == nil {
+		return
+	}
+	s.consoleHist.Append(id, line, capN)
+	if s.cfg.ConsoleHistoryPath == "" {
+		return
+	}
+	if err := store.SaveConsoleHistory(s.cfg.ConsoleHistoryPath, s.consoleHist); err != nil {
+		s.logf("saving console history failed: %v", err)
+	}
 }
 
 // consoleJob is one queued console command.

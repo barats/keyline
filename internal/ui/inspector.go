@@ -67,6 +67,14 @@ func inspectorHeader(st *State) {
 
 		ui.Show(st.renameOpen.Get, renameForm(st))
 		ui.Show(st.ttlEditOpen.Get, ttlForm(st))
+		ui.Show(func() bool { return st.inspectorSaving.Get() }, func() {
+			ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(6))).Children(func() {
+				ui.Spinner().Style(s.Height(12))
+				ui.Text("Saving…").Style(s.Of(
+					s.FontSize(fontFine), s.TextColor(appPalette.muted),
+				))
+			})
+		})
 		ui.Show(func() bool { return st.inspectorOpErr.Get() != "" }, func() {
 			ui.Text(st.inspectorOpErr).Style(s.Of(
 				s.FontSize(fontSmall), s.TextColor(dangerColor),
@@ -181,18 +189,51 @@ func stringEditor(st *State) {
 					st.SetStringMode([]string{StringModeRaw, StringModeJSON, StringModeHex}[i])
 				})
 			})
+			ui.Show(func() bool { return st.stringMode.Get() == StringModeJSON }, func() {
+				jsonIdx := ui.NewSignal(0)
+				if st.stringJSON.Peek() == "tree" {
+					jsonIdx.Set(1)
+				}
+				ui.Watch(st.stringJSON.Get, func(v, _ string) {
+					if v == "tree" {
+						jsonIdx.Set(1)
+					} else {
+						jsonIdx.Set(0)
+					}
+				})
+				ui.Box().Children(func() {
+					segmented(jsonIdx, []string{"Pretty", "Tree"}, func(i int) {
+						if i == 0 {
+							st.SetStringJSONView("pretty")
+						} else {
+							st.SetStringJSONView("tree")
+						}
+					})
+				})
+			})
 			ui.Show(func() bool { return st.stringNote.Get() != "" }, func() {
 				ui.Text(st.stringNote).Style(s.Of(
 					s.FontSize(fontFine), s.TextColor(appPalette.muted), s.Grow(1),
 				))
 			})
 			ui.Spacer().Style(s.Grow(1))
-			ui.Show(func() bool { return st.stringMode.Get() != StringModeHex }, func() {
+			ui.Show(func() bool {
+				if st.stringMode.Get() == StringModeHex {
+					return false
+				}
+				return st.stringMode.Get() != StringModeJSON || st.stringJSON.Get() != "tree"
+			}, func() {
 				primaryButton("Save", st.SaveStringValue)
 			})
 		})
-		ui.Show(func() bool { return st.stringEditorReady.Get() }, func() {
-			editor.View(st.stringEditor).Style(s.Of(s.Width(s.Fill), s.Height(s.Fill)))
+		ui.Show(func() bool {
+			return st.stringMode.Get() == StringModeJSON && st.stringJSON.Get() == "tree"
+		}, func() {
+			jsonTreeView(st)
+		}, func() {
+			ui.Show(func() bool { return st.stringEditorReady.Get() }, func() {
+				editor.View(st.stringEditor).Style(s.Of(s.Width(s.Fill), s.Height(s.Fill)))
+			})
 		})
 	})
 }
@@ -512,10 +553,14 @@ func formatSizeRow(k redisdb.KeyRow) string {
 	return formatBytes(k.Size)
 }
 
-// setTabScope scopes the workbench list to a folder prefix.
+// setTabScope scopes the workbench list to a folder prefix and clears
+// the multi-selection (the visible set changed).
 func (s *State) setTabScope(pid, scope string) {
 	if t := s.Tab(pid); t != nil {
-		t.Scope = scope
+		if t.Scope() != scope {
+			s.browserSel.Clear()
+		}
+		t.SetScope(scope)
 	}
 }
 

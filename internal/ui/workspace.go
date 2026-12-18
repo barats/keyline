@@ -185,11 +185,40 @@ func toolbar(st *State, t *TabMemory) {
 			st.SetBrowserFilter(f)
 			st.RememberFilter(f)
 		})
-		ui.Show(func() bool { return t.Scope != "" }, func() {
+		viewIdx := ui.NewSignal(0)
+		if st.browserView.Peek() == "folders" {
+			viewIdx.Set(1)
+		}
+		ui.Watch(st.browserView.Get, func(v, _ string) {
+			if v == "folders" {
+				viewIdx.Set(1)
+			} else {
+				viewIdx.Set(0)
+			}
+		})
+		ui.Box().Children(func() {
+			segmented(viewIdx, []string{"List", "Folders"}, func(i int) {
+				if i == 0 {
+					st.SetBrowserView("list")
+				} else {
+					st.SetBrowserView("folders")
+				}
+			})
+		})
+		ui.Show(func() bool { return st.browserSort.Get().Column != "" }, func() {
+			ui.Text("sorted within loaded keys").Style(s.Of(
+				s.FontSize(fontFine), s.TextColor(appPalette.faint), s.NoWrap(true),
+			))
+		})
+		ui.Show(func() bool { return t.Scope() != "" }, func() {
 			scopeChip(st, t)
 		})
-		quietButton("New key", st.OpenCreateKey)
-		iconButton(iconRefresh, 13, "Refresh scan", st.BrowserRefresh)
+		ui.Show(func() bool { return st.browserSel.Len() > 1 }, func() {
+			bulkBar(st)
+		}, func() {
+			quietButton("New key", st.OpenCreateKey)
+			iconButton(iconRefresh, 13, "Refresh scan", st.BrowserRefresh)
+		})
 	})
 }
 
@@ -201,7 +230,7 @@ func scopeChip(st *State, t *TabMemory) {
 		s.Align(s.Center), s.Radius(999),
 		s.Background(appPalette.accent.Alpha(0.1)),
 	)).Children(func() {
-		ui.Text(func() string { return t.Scope }).Style(s.Of(
+		ui.Text(func() string { return t.Scope() }).Style(s.Of(
 			s.Font("monospace"), s.FontSize(fontFine),
 			s.TextColor(appPalette.accent),
 		))
@@ -222,12 +251,13 @@ func scopeChip(st *State, t *TabMemory) {
 // scopedRows applies the tab's folder prefix to the shared browser rows.
 func scopedRows(st *State, t *TabMemory) []redisdb.KeyRow {
 	rows := st.browserRows.Get()
-	if t.Scope == "" {
+	scope := t.Scope()
+	if scope == "" {
 		return rows
 	}
 	out := make([]redisdb.KeyRow, 0, len(rows)/8)
 	for _, k := range rows {
-		if strings.HasPrefix(k.Name, t.Scope) {
+		if strings.HasPrefix(k.Name, scope) {
 			out = append(out, k)
 		}
 	}
@@ -256,8 +286,8 @@ func browserArea(st *State, t *TabMemory) {
 	}, func() { keyBrowser(st, t) })
 }
 
-// keyBrowser is the flat, columned workbench list: type pill, sans name,
-// mono TTL and size, with the scan-state banner the old browser carried.
+// keyBrowser is the browser area: the sortable List table (v0.2) or the
+// Folders drill-down, with the scan-state banner and empty states shared.
 func keyBrowser(st *State, t *TabMemory) {
 	ui.Column().Style(s.Of(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))).Children(func() {
 		ui.Show(func() bool { return st.browserErr.Get() != "" }, func() {
@@ -274,29 +304,40 @@ func keyBrowser(st *State, t *TabMemory) {
 					Style(s.Of(s.FontSize(fontFine), s.TextColor(appPalette.muted), s.Grow(1), s.NoWrap(true)))
 			})
 		})
-		ui.Show(func() bool { return len(scopedRows(st, t)) == 0 && !st.browserScanning.Get() }, func() {
-			if st.browserFilter.Get() != "" || t.Scope != "" {
+		ui.Show(func() bool { return st.browserView.Get() == "folders" }, func() {
+			folderBrowser(st, t)
+		}, func() {
+			ui.Show(func() bool { return len(scopedRows(st, t)) == 0 && !st.browserScanning.Get() }, func() {
+				if st.browserFilter.Get() != "" || t.Scope() != "" {
+					emptyState(
+						"No keys match",
+						"Wildcard filters accept * ? and [ranges]; anything else matches as a substring.",
+						nil,
+					)
+					return
+				}
 				emptyState(
-					"No keys match",
-					"Wildcard filters accept * ? and [ranges]; anything else matches as a substring.",
+					"Nothing in DB "+st.browserDB.Get(),
+					"This database has no keys. Switch the index in the sidebar, or create one with New key.",
 					nil,
 				)
-				return
-			}
-			emptyState(
-				"Nothing in DB "+st.browserDB.Get(),
-				"This database has no keys. Switch the index in the sidebar tree, or create one with New key.",
-				nil,
-			)
-		}, func() {
-			flatList(st, t)
+			}, func() {
+				ui.Column().Style(s.Of(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))).Children(func() {
+					browserHeader(st)
+					flatList(st, t)
+				})
+			})
 		})
 	})
 }
 
-// flatList is the workbench list with row-mount prefetch (ADR 0004).
+// flatList is the workbench table with row-mount prefetch (ADR 0004) and
+// multi-select (v0.2).
 func flatList(st *State, t *TabMemory) {
-	ui.List(func() []redisdb.KeyRow { return scopedRows(st, t) },
+	rows := ui.NewMemoFunc(func() []redisdb.KeyRow {
+		return sortedKeyRows(scopedRows(st, t), st.browserSort.Get())
+	}, func(a, b []redisdb.KeyRow) bool { return false })
+	ui.List(rows,
 		func(k redisdb.KeyRow) string { return k.Name },
 		func(k redisdb.KeyRow, row ui.ListRow) {
 			st.BrowserPrefetch(row.Index(), row.Index()+1)
@@ -304,6 +345,7 @@ func flatList(st *State, t *TabMemory) {
 		}).
 		RowHeight(rowHeight).
 		Select(st.browserSelected).
+		SelectMany(st.browserSel).
 		SelectionColor(selectionTint).
 		RowLabel(func(k redisdb.KeyRow) string { return k.Name }).
 		NearEnd(20).
@@ -323,10 +365,6 @@ func keyRowView(st *State, k redisdb.KeyRow, row ui.ListRow) {
 		s.Align(s.Center), s.Gap(8),
 		s.Hover(s.Background(appPalette.hover)),
 	))
-	r.OnClick(func() {
-		st.OpenKeyRow(k)
-		st.RememberOpenKey(k.Name)
-	})
 	r.Children(func() {
 		typePill(func() string { return k.Type })
 		ui.Text(k.Name).Style(s.Of(
