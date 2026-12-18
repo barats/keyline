@@ -79,7 +79,7 @@ func homeRow(st *State, p store.Profile) {
 				))
 			})
 		})
-		ui.Text(p.Addrs[0]).Style(s.Of(
+		ui.Text(firstAddr(p)).Style(s.Of(
 			s.Font("monospace"), s.FontSize(fontSmall),
 			s.TextColor(appPalette.muted), s.NoWrap(true),
 		))

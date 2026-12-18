@@ -15,16 +15,18 @@ import (
 // in a split with 240–360 limits (round 4). Collapsed hides it entirely.
 const sidebarWidthDefault float32 = 280
 
-// The numeric scale every view draws from (design round 3).
+// The numeric scale every view draws from (v0.2 refined system): sans UI
+// text, monospace for keys, values and numbers, one fixed density.
 const (
+	fontTitle   float32 = 17
 	fontUI      float32 = 13
 	fontSmall   float32 = 12
 	fontMono    float32 = 12.5
 	fontFine    float32 = 11
 	rowHeight   float32 = 28
 	radiusCtl   float32 = 6
-	radiusPane  float32 = 8
-	radiusSheet float32 = 12
+	radiusPane  float32 = 10
+	radiusSheet float32 = 14
 )
 
 // palette is Keyline's warm design system, light and dark.
@@ -47,33 +49,33 @@ type palette struct {
 var lightPalette = palette{
 	dark:      false,
 	bg:        s.Hex("#ffffff"),
-	sidebar:   s.Hex("#f6f5f3"),
-	text:      s.Hex("#1d1d1f"),
-	muted:     s.RGBA(60, 60, 67, 0.62),
-	faint:     s.RGBA(60, 60, 67, 0.34),
-	hairline:  s.RGBA(0, 0, 0, 0.07),
-	hover:     s.RGBA(0, 0, 0, 0.045),
-	press:     s.RGBA(0, 0, 0, 0.08),
+	sidebar:   s.Hex("#f7f6f4"),
+	text:      s.Hex("#1a1a1c"),
+	muted:     s.RGBA(26, 26, 28, 0.64),
+	faint:     s.RGBA(26, 26, 28, 0.38),
+	hairline:  s.RGBA(0, 0, 0, 0.08),
+	hover:     s.RGBA(0, 0, 0, 0.05),
+	press:     s.RGBA(0, 0, 0, 0.09),
 	accent:    s.Oklch(0.60, 0.20, 27),
 	onAccent:  s.Hex("#ffffff"),
-	cardShade: s.RGBA(0, 0, 0, 0.16),
-	subtle:    s.RGBA(0, 0, 0, 0.04).Over(s.Hex("#ffffff")),
+	cardShade: s.RGBA(0, 0, 0, 0.18),
+	subtle:    s.RGBA(0, 0, 0, 0.045).Over(s.Hex("#ffffff")),
 }
 
 var darkPalette = palette{
 	dark:      true,
-	bg:        s.Hex("#141416"),
-	sidebar:   s.Hex("#1c1c1f"),
-	text:      s.Hex("#f5f5f7"),
-	muted:     s.RGBA(235, 235, 245, 0.56),
-	faint:     s.RGBA(235, 235, 245, 0.32),
-	hairline:  s.RGBA(255, 255, 255, 0.07),
-	hover:     s.RGBA(255, 255, 255, 0.06),
-	press:     s.RGBA(255, 255, 255, 0.1),
+	bg:        s.Hex("#131315"),
+	sidebar:   s.Hex("#1b1b1e"),
+	text:      s.Hex("#f4f4f6"),
+	muted:     s.RGBA(235, 235, 245, 0.58),
+	faint:     s.RGBA(235, 235, 245, 0.34),
+	hairline:  s.RGBA(255, 255, 255, 0.08),
+	hover:     s.RGBA(255, 255, 255, 0.065),
+	press:     s.RGBA(255, 255, 255, 0.11),
 	accent:    s.Oklch(0.66, 0.19, 22),
 	onAccent:  s.Hex("#ffffff"),
-	cardShade: s.RGBA(0, 0, 0, 0.45),
-	subtle:    s.RGBA(255, 255, 255, 0.06).Over(s.Hex("#141416")),
+	cardShade: s.RGBA(0, 0, 0, 0.48),
+	subtle:    s.RGBA(255, 255, 255, 0.065).Over(s.Hex("#131315")),
 }
 
 // appPalette resolves to the light or dark value at paint time, so styles
