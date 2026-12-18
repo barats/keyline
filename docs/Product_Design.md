@@ -4,10 +4,11 @@ A lightweight, native desktop Redis client written in Go with [MyGo](https://myg
 
 Working name: **Keyline**.
 
-Status: 0.1 shipped (2026-12-16). This revision (2026-12-18) describes **v0.2** — the
-UI/UX redesign and the daily-loop feature pass. The settled interview decisions behind v0.2
-are recorded in [Tech_Design.md](./Tech_Design.md) Appendix B, and the delivery plan in
-[v0.2_Plan.md](./v0.2_Plan.md).
+Status: 0.1 shipped (2026-12-16), v0.2 shipped (2026-12-18), v0.3 shipped (2026-12-18).
+This revision (2026-12-18) keeps the shipped v0.2 description and records the shipped
+**v0.3** scope — Streams, Tools and Data. The settled v0.2 interview decisions are recorded in [Tech_Design.md](./Tech_Design.md)
+Appendix B, the v0.3 scope decisions in Appendix C, and the delivery plans in
+[v0.2_Plan.md](./v0.2_Plan.md) and [v0.3_Plan.md](./v0.3_Plan.md).
 
 ## Why this app
 
@@ -76,8 +77,11 @@ One main window, three panes and a docked console drawer (v0.2):
   terminal emulator.
 - **Command palette** — ⌘P over actions, connections, databases, and the keys in the loaded
   scan window.
-
-Secondary windows (later): slow log, memory sampler, pub/sub listener.
+- **Tools panel** — one in-window overlay over the active workspace with Slow log,
+  Pub/Sub and Memory tabs, opened from the context header, View menu or palette. The
+  context header also carries a read-replica chip (`primary · N replicas` or
+  `replica · primary host:port`, danger when the link is down), refreshed on connect and
+  on demand, never polled.
 
 ## Designed features
 
@@ -164,16 +168,74 @@ Secondary windows (later): slow log, memory sampler, pub/sub listener.
   before any file is rewritten. No downgrade guarantee.
 - Version 0.2.0 across the app, About and packaging.
 
-### Post-0.2 — later
+### v0.3 — Streams, Tools and Data (shipped 2026-12-18)
+
+**Streams**
+
+- Stream inspector replacing the placeholder: newest-first entries in windows of 100 with
+  Load older, ID/timestamp/field/value display, Add entry (auto `*` or explicit ID),
+  Delete entry (`XDEL`, confirmed) and Trim (`XTRIM MAXLEN` / `MINID`, confirmed). The
+  meta line keeps `XLEN` and the large-value guard applies.
+- Consumer groups section: `XINFO GROUPS` list, group detail with `XINFO CONSUMERS` and a
+  paginated pending list (`XPENDING`, 100 per page); Create group (`0`, `$` or explicit
+  ID), Delete group (confirmed), ACK pending entries (`XACK`) and reset last-delivered ID
+  (`XGROUP SETID`, confirmed).
+- `stream` joins the create-key types with an optional field/value starting entry; an
+  empty entry keeps the pending-key flow and the first `XADD` creates the stream.
+- Explicit refresh/Load older only; no live tail.
+
+**Tools**
+
+- In-window Tools panel with Slow log, Pub/Sub and Memory tabs, scoped to the active
+  connection and database. Switching tab/DB or closing the profile closes the panel and
+  stops its subscription or scan.
+- **Slow log** — `SLOWLOG LEN` / `SLOWLOG GET` (latest 128, Load more up to 1,000),
+  ID/time/duration/client/command table, Refresh and confirmed Reset; threshold shown
+  when `CONFIG GET` is allowed; warning that arguments may hold sensitive values; never
+  logged or persisted.
+- **Pub/Sub** — subscribe to channels or patterns on a dedicated connection opened only
+  while subscribed, live message list capped at 500 in memory with dropped count, expand/
+  copy payload, Publish form reporting delivered count, Clear and Stop; no auto-reconnect
+  in v0.3; connection errors inline; messages never logged or persisted.
+- **Memory** — `INFO memory` summary on open/Refresh, plus an explicit on-demand current-DB
+  scan (`SCAN` + `MEMORY USAGE`, visible progress, Cancel, 100k-key cap, partial results
+  labeled): top 100 keys by memory and largest collections by element count, with Open to
+  inspect; unsupported or denied commands degrade inline.
+- **Read-replica indicator** — `INFO replication` on connect and refresh, cached per
+  session: primary with replica count, or replica with primary address and link status
+  (danger when down); hidden quietly when unavailable.
+
+**Data**
+
+- **RedisJSON awareness** — probe the module once per connect; when present, JSON keys
+  (`ReJSON-RL` / `json`) show a `json` pill and open in the inspector via `JSON.GET` with
+  the existing tree/pretty view; Save validates JSON and writes `JSON.SET key $ …` with
+  TTL untouched; `json` joins create-key types when the module is present. Absent module:
+  JSON type and actions are hidden, never shown as errors.
+- **Import/export selected keys as JSON** — versioned `keyline-export` v1 file with key,
+  type, remaining TTL and full value for core types, streams and JSON (no secrets,
+  connection details or consumer groups); Export from bulk bar, inspector or palette via
+  native Save dialog, full values read off-thread in pages, large-value guard first,
+  atomic `0600` write, sensitive-data warning, 64 MiB cap. Import via native Open dialog
+  with off-thread validation, preview sheet of keys/types/TTLs/collisions, skip existing
+  by default, explicit overwrite option plus count confirmation, relative TTL restore,
+  per-key failures reported, and a final imported/skipped/failed summary.
+- **Duplicate key** — single-key inspector/palette action with target-name prompt
+  (prefilled `<key>-copy`, collision-checked), using `COPY` to preserve type, encoding,
+  value and TTL for every type including streams and JSON; refresh and open the copy;
+  clear error when the server lacks `COPY`.
+- Version 0.3.0 across the app, About and packaging; `settings.json` stays version 2 and
+  `profiles.json` version 1 (no migration in v0.3).
+
+### Post-0.3 — later
 
 - Sentinel, Cluster and SSH tunnels that survive reconnect.
-- Stream inspector/editor and consumer groups.
-- Pub/sub panel, slow log viewer, memory/big-key analysis, read-replica indicator.
-- RedisJSON module awareness (tree view when the module is present).
-- Import/export of selected keys as JSON; duplicate key; connection folders; command
-  favorites.
 - Keyspace notifications as an opt-in live tail; embedded webview chart if native drawing
   is the wrong tool; auto-update via MyGo’s signed updater.
+- Connection folders and command favorites; bulk duplicate; consumer group claiming and
+  consumer management; stream live tail; RedisJSON path-level editing.
+- Memory sampler history and slow-log archives; import/export of consumer groups or
+  RDB/binary formats.
 
 ### Explicitly out of scope for a long time
 
@@ -215,11 +277,16 @@ This is the feature that has to feel better than Electron clients. If the list s
 
 ## Safety
 
-- No command from the key browser is unconfirmed when it destroys data.
+- No command from the key browser is unconfirmed when it destroys data. v0.3 adds
+  confirmations for stream entry delete/trim, group delete/setid, slow-log reset,
+  import overwrites and duplicate target collisions.
 - Console blocklist for flush/shutdown/config, overridable in settings with a warning.
 - TLS skip-verify is off by default and labeled.
-- Secrets are not written into the support log.
-- The app does not phone home.
+- Secrets are not written into the support log. Slow-log entries, pub/sub messages and
+  exports are never logged; exports are written atomically at `0600` with a visible
+  sensitive-data warning.
+- The app does not phone home and never polls Redis at idle; diagnostic reads happen on
+  connect, open, Refresh or explicit action.
 
 ## Settings
 
@@ -231,6 +298,8 @@ This is the feature that has to feel better than Electron clients. If the list s
 - Confirm on delete (default on; cannot disable flush confirms).
 - Console drawer height and inspector pane width are remembered automatically, with no
   setting to edit by hand.
+- v0.3 adds no new user-facing settings and no settings schema change: tool limits and
+  caps are fixed safe defaults shown in the panels (`settings.json` stays version 2).
 
 ## Packaging
 
@@ -255,7 +324,7 @@ MVP bar before a public 0.1 (met):
 5. Console with history and a dangerous-command gate.
 6. Dark/light theme.
 
-Bar before a public v0.2:
+Bar before a public v0.2 (met):
 
 1. The three-pane redesign and refined visual system are in place and hold up in both
    themes.
@@ -266,7 +335,18 @@ Bar before a public v0.2:
 4. Docs and README match the shipped app, and the measured startup/idle numbers are
    re-checked.
 
-Sentinel, Cluster and SSH remain the next functional milestone after v0.2. A half-finished
+Bar before a public v0.3:
+
+1. Streams can be inspected, extended, trimmed, pruned and managed through consumer
+   groups without the console.
+2. Tools covers slow log, pub/sub, memory analysis and the replica indicator, all
+   on-demand and bounded, with clean shutdown for subscriptions and scans.
+3. Data covers RedisJSON keys when the module is present, JSON export/import with a safe
+   preview and collision policy, and duplicate key.
+4. Existing 0.1/0.2 data loads with no schema regression; docs and README match the shipped
+   app; startup/idle numbers are re-measured.
+
+Sentinel, Cluster and SSH remain planned for a later milestone after v0.3. A half-finished
 cluster mode is worse than a label that says “standalone only.”
 
 ## Success criteria
