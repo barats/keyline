@@ -19,6 +19,9 @@ func TestDefaultSettings(t *testing.T) {
 	if s.Theme != "system" || s.ForbidPlaintextSecrets {
 		t.Fatalf("theme/secret defaults wrong: %+v", s)
 	}
+	if s.Version != settingsVersion || s.ConsoleHeight != 220 || s.InspectorWidth != 380 {
+		t.Fatalf("v0.2 defaults wrong: %+v", s)
+	}
 }
 
 func TestSettingsRoundTrip(t *testing.T) {

@@ -188,6 +188,8 @@ never a blocked startup.
    `<name>.v<old>.bak` (0600) in the same directory before writing anything.
 3. Migrate in memory, write the new file atomically, and log the migration at info level.
 4. Unknown/newer versions are refused with a visible error rather than overwritten.
+5. Console history is not migrated: a missing, malformed or newer-version file degrades to
+   an empty history with a log line, and is only rewritten on the next saved command.
 
 Downgrade is unsupported: 0.1 reading a v0.2 settings file ignores the new fields, which is
 acceptable for pre-1.0.
@@ -392,9 +394,10 @@ later milestone.
   app's UI, act on it and capture windows for the manual passes. v0.2 adds view-level tests
   for the palette, multi-select and bulk actions, List | Folders and sorting, the type-aware
   create-key panel, console multiline and persisted history, and sidebar simplification.
-- **Store tests (v0.2)**: migration from v1 settings and v1 profiles (backup written, values
-  preserved, defaults filled, newer versions refused) and console-history round-trip,
-  trimming and corruption fallback.
+- **Store tests (v0.2)**: settings v1→v2 migration (backup written and kept as the original,
+  values preserved, defaults filled, newer versions refused), v1 profiles loaded unchanged
+  with newer versions refused, and console-history round-trip, trimming and corruption
+  fallback.
 - **CI** (GitHub Actions, `ci.yml`): `golangci-lint` + `go vet` + unit tests on a
   macOS/Linux/Windows matrix; integration job on Linux with Redis, Valkey, auth and TLS
   containers; smoke builds of every release target.
